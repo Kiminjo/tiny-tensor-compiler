@@ -1,2 +1,86 @@
 # tiny-tensor-compiler
-ai tiny tensor compiler 
+
+A tiny tensor compiler project for learning the path from a Python tensor graph to
+MLIR, LLVM IR, and native execution.
+
+## Day 0 Decisions
+
+- Python is pinned to `3.12.4` via `.python-version`.
+- The local environment is managed by `uv`; dependencies are installed into the
+  repository-local `.venv`.
+- MLIR/LLVM integration uses the CLI tools (`mlir-opt`, `mlir-translate`, later
+  `llc`/`clang`) through Python `subprocess` calls.
+- Native execution uses `llc` to compile LLVM IR into an object file, then
+  `clang` to link that object into a shared library loaded from Python with
+  `ctypes`.
+- Python MLIR bindings are intentionally not used for the first implementation.
+
+## Setup
+
+```bash
+uv sync
+```
+
+Then activate the local environment if needed:
+
+```bash
+source .venv/bin/activate
+```
+
+## Toolchain Check
+
+The MLIR/LLVM CLI tools must be available on `PATH`:
+
+```bash
+mlir-opt --version
+mlir-translate --version
+```
+
+On macOS, one practical route is installing LLVM with Homebrew:
+
+```bash
+brew install llvm
+echo 'export PATH="$(brew --prefix llvm)/bin:$PATH"' >> ~/.zshrc
+source ~/.zshrc
+```
+
+For this machine, Homebrew installs the relevant tools under:
+
+```bash
+/opt/homebrew/opt/llvm/bin/mlir-opt
+/opt/homebrew/opt/llvm/bin/mlir-translate
+/opt/homebrew/opt/llvm/bin/llc
+```
+
+Do not hardcode those paths in the Python package. The compiler code resolves
+the tools from `PATH`, while setup docs explain how each machine should expose
+its local LLVM/MLIR installation.
+
+On a separate Linux or GPU workstation, install an LLVM/MLIR package that
+includes `mlir-opt`, `mlir-translate`, `llc`, and `clang`, then add that
+installation's `bin` directory to `PATH`. GPU support is a later project phase;
+the current CPU pipeline only needs the LLVM/MLIR command-line tools.
+
+## Native Execution Plan
+
+The first native execution path intentionally avoids `lli` and `llvmlite`.
+Instead, it mirrors a production-style compiler flow:
+
+```text
+LLVM IR text
+  -> llc -filetype=obj
+  -> object file
+  -> clang -shared
+  -> shared library
+  -> Python ctypes call
+```
+
+On Linux the shared library usually ends in `.so`; on macOS it usually ends in
+`.dylib`. In this project, `.so` in the design docs means "shared library" in
+the general sense.
+
+## Development
+
+```bash
+uv run pytest
+```
