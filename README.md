@@ -173,6 +173,17 @@ This interpreter is the reference path. It is not the final compiler backend;
 it gives a simple expected result to compare against later MLIR/native
 execution.
 
+## M1 Example
+
+Run the end-to-end graph capture example:
+
+```bash
+uv run python examples/graph_capture/relu_add.py
+```
+
+It captures `relu(x + 1)`, prints the graph IR, evaluates it with the reference
+interpreter, and also checks a graph with a shared intermediate value.
+
 ## Development
 
 ```bash
