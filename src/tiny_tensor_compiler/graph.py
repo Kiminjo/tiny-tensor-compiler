@@ -1,0 +1,200 @@
+"""Tensor API 호출을 내부 그래프 IR(Node)로 기록하는 최소 구조.
+
+큰 그림에서 이 파일은 다음 단계에 해당한다.
+
+Tensor API -> Node graph 기록 -> shape/type inference -> MLIR lowering
+
+여기서 `Tensor`는 사용자가 만지는 API 핸들이고, `Node`는 컴파일러가 나중에
+순회할 내부 IR이다. 지금 단계에서는 실제 숫자 계산을 하지 않고, "어떤 연산이
+어떤 입력에서 만들어졌는가"만 기록한다.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from numbers import Real
+from typing import Any, Literal
+
+Shape = tuple[int, ...]
+DataType = Literal["f32", "i32"]
+Device = Literal["cpu"]
+
+
+@dataclass(frozen=True)
+class Node:
+    """그래프 IR의 실제 노드.
+
+    ELI5로 말하면, `Node`는 계산 레시피의 한 줄이다. 예를 들어 `add` 노드는
+    "왼쪽 입력과 오른쪽 입력을 더하라"는 기록이다. 값 자체를 저장하는 것이 아니라
+    나중에 MLIR로 낮출 수 있는 구조를 저장한다.
+    """
+
+    id: int
+    op: str
+    inputs: tuple[Node, ...] = ()
+    shape: Shape = ()
+    dtype: DataType = "f32"
+    device: Device = "cpu"
+    attrs: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class Tensor:
+    """사용자가 연산을 작성할 때 만지는 얇은 핸들.
+
+    `Tensor`는 실제 데이터를 들고 즉시 계산하는 eager tensor가 아니다. 내부에
+    `Node`를 하나 가리키고 있다가, `x + y`, `relu()` 같은 API 호출이 들어오면
+    `NodeGraph`에 "새 Node를 만들고 다시 Tensor 핸들로 감싸 달라"고 요청한다.
+    """
+
+    graph: NodeGraph
+    node: Node
+
+    @property
+    def shape(self) -> Shape:
+        return self.node.shape
+
+    @property
+    def dtype(self) -> DataType:
+        return self.node.dtype
+
+    @property
+    def device(self) -> Device:
+        return self.node.device
+
+    def __add__(self, other: Tensor | Real) -> Tensor:
+        return self.graph.add(self, other)
+
+    def __radd__(self, other: Real) -> Tensor:
+        return self.graph.add(other, self)
+
+    def relu(self) -> Tensor:
+        return self.graph.relu(self)
+
+
+class NodeGraph:
+    """연산 호출 순서대로 `Node`를 쌓는 그래프 컨테이너."""
+
+    def __init__(self) -> None:
+        self.nodes: list[Node] = []
+
+    def input(
+        self,
+        name: str,
+        shape: Shape,
+        dtype: DataType = "f32",
+        device: Device = "cpu",
+    ) -> Node:
+        """외부에서 들어오는 입력 텐서를 그래프 시작 노드로 기록한다."""
+
+        node = self._append_node(
+            op="input",
+            inputs=(),
+            shape=shape,
+            dtype=dtype,
+            device=device,
+            attrs={"name": name},
+        )
+        return Tensor(graph=self, node=node)
+
+    def constant(
+        self,
+        value: Real,
+        shape: Shape = (),
+        dtype: DataType = "f32",
+        device: Device = "cpu",
+    ) -> Tensor:
+        """상수 값을 그래프 노드로 기록한다.
+
+        지금은 `x + 1` 같은 스칼라 상수 기록이 주 목적이다. 실제 메모리 버퍼나
+        NumPy 배열은 아직 들고 있지 않고, MLIR lowering 때 쓸 값만 attrs에 둔다.
+        """
+
+        node = self._append_node(
+            op="constant",
+            inputs=(),
+            shape=shape,
+            dtype=dtype,
+            device=device,
+            attrs={"value": value},
+        )
+        return Tensor(graph=self, node=node)
+
+    def add(self, lhs: Tensor | Real, rhs: Tensor | Real) -> Tensor:
+        """덧셈 연산을 기록한다. 실제 덧셈 계산은 하지 않는다."""
+
+        # 사용자는 `x + 1`처럼 Python 숫자를 섞어 쓸 수 있다. 그래프 IR에서는
+        # 모든 입력이 Node여야 하므로 숫자는 즉시 constant Tensor로 감싼다.
+        if not isinstance(lhs, Tensor):
+            lhs = self.constant(lhs)
+        if not isinstance(rhs, Tensor):
+            rhs = self.constant(rhs)
+
+        self._require_same_graph(lhs)
+        self._require_same_graph(rhs)
+        result_shape = _select_elementwise_shape(lhs.shape, rhs.shape)
+
+        node = self._append_node(
+            op="add",
+            inputs=(lhs.node, rhs.node),
+            shape=result_shape,
+            dtype=lhs.dtype,
+            device=lhs.device,
+            attrs={},
+        )
+        return Tensor(graph=self, node=node)
+
+    def relu(self, value: Tensor) -> Tensor:
+        """ReLU 연산을 기록한다. 음수를 0으로 바꾸는 계산은 나중 실행 단계에서 한다."""
+
+        self._require_same_graph(value)
+        node = self._append_node(
+            op="relu",
+            inputs=(value.node,),
+            shape=value.shape,
+            dtype=value.dtype,
+            device=value.device,
+            attrs={},
+        )
+        return Tensor(graph=self, node=node)
+
+    def _append_node(
+        self,
+        op: str,
+        inputs: tuple[Node, ...],
+        shape: Shape,
+        dtype: DataType,
+        device: Device,
+        attrs: dict[str, Any],
+    ) -> Tensor:
+        node = Node(
+            id=len(self.nodes),
+            op=op,
+            inputs=inputs,
+            shape=shape,
+            dtype=dtype,
+            device=device,
+            attrs=attrs,
+        )
+        self.nodes.append(node)
+        return node
+
+    def _require_same_graph(self, value: Tensor) -> None:
+        if value.graph is not self:
+            raise ValueError("Cannot combine tensors from different graphs.")
+
+
+def _select_elementwise_shape(lhs: Shape, rhs: Shape) -> Shape:
+    """최소 elementwise shape 규칙.
+
+    M2에서 제대로 된 broadcasting/shape inference를 만들 예정이므로 지금은
+    "같은 shape끼리 더하기"와 "스칼라 상수 더하기"만 허용한다.
+    """
+
+    if lhs == rhs:
+        return lhs
+    if lhs == ():
+        return rhs
+    if rhs == ():
+        return lhs
+    raise ValueError(f"Incompatible elementwise shapes: {lhs} and {rhs}")

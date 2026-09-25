@@ -97,6 +97,27 @@ uv run pytest tests/test_mlir_examples.py
 That test verifies the MLIR text with `mlir-opt`, lowers it toward LLVM dialect,
 and translates it to LLVM IR with `mlir-translate`.
 
+## Graph Recording
+
+The first compiler-owned data structure is a tiny graph recorder:
+
+```python
+from tiny_tensor_compiler import NodeGraph
+
+graph = NodeGraph()
+x = graph.input("x", shape=(2, 2))
+y = (x + 1).relu()
+
+print([node.op for node in graph.nodes])
+# ["input", "constant", "add", "relu"]
+```
+
+`Tensor` is the user-facing handle. It carries shape, dtype, device, and a
+reference to one internal `Node`. `Node` is the graph IR object that records the
+operation, its inputs, and metadata. These APIs do not run eager numeric
+computation yet; they only record the graph that later stages will lower to
+MLIR.
+
 ## Development
 
 ```bash
