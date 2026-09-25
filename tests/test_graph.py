@@ -2,10 +2,13 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from tiny_tensor_compiler.graph import NodeGraph, trace
 
 
 def test_tensor_operations_record_nodes_without_eager_values() -> None:
+    # `x + 1`은 실제 값을 계산하지 않고 input/constant/add/relu 노드만 기록한다.
     graph = NodeGraph()
 
     x = graph.input("x", shape=(2, 2))
@@ -19,6 +22,7 @@ def test_tensor_operations_record_nodes_without_eager_values() -> None:
 
 
 def test_recorded_nodes_keep_input_edges_for_graph_ir() -> None:
+    # add/relu 노드가 이전 노드를 입력 edge로 정확히 참조하는지 확인한다.
     graph = NodeGraph()
 
     x = graph.input("x", shape=(2, 2))
@@ -36,6 +40,7 @@ def test_recorded_nodes_keep_input_edges_for_graph_ir() -> None:
 
 
 def test_shared_tensor_reuses_the_same_node_reference() -> None:
+    # 같은 중간 Tensor를 여러 번 써도 새로 복사하지 않고 같은 Node를 재사용한다.
     graph = NodeGraph()
 
     x = graph.input("x", shape=(2, 2))
@@ -49,6 +54,8 @@ def test_shared_tensor_reuses_the_same_node_reference() -> None:
 
 
 def test_trace_runs_function_with_fake_tensors_and_returns_graph() -> None:
+    # trace는 fake Tensor로 Python 함수를 실행해서 그래프만 캡처한다.
+    # 여기서 `1`은 shape=()인 scalar constant라서 x의 shape=(2, 2)에 허용된다.
     def model(x):
         return (x + 1).relu()
 
@@ -60,6 +67,7 @@ def test_trace_runs_function_with_fake_tensors_and_returns_graph() -> None:
 
 
 def test_trace_supports_multiple_inputs() -> None:
+    # 여러 입력 인자를 각각 input 노드로 만들고, 함수 호출 인자로 주입한다.
     def model(x, bias):
         return (x + bias).relu()
 
@@ -71,6 +79,7 @@ def test_trace_supports_multiple_inputs() -> None:
 
 
 def test_pretty_formats_graph_for_debugging() -> None:
+    # pretty 출력은 사람이 캡처된 Graph IR을 읽기 위한 디버깅 표현이다.
     graph, _ = trace(lambda x: (x + 1).relu(), {"x": (2, 2)})
 
     assert graph.pretty() == (
@@ -82,9 +91,40 @@ def test_pretty_formats_graph_for_debugging() -> None:
 
 
 def test_save_image_writes_networkx_graph_png(tmp_path: Path) -> None:
+    # save_image는 문서/디버깅용 시각화 파일을 생성한다.
     graph, _ = trace(lambda x: (x + 1).relu(), {"x": (2, 2)})
     output_path = tmp_path / "graph.png"
 
     graph.save_image(output_path)
 
     assert output_path.read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
+
+
+def test_add_rejects_non_scalar_shape_mismatch() -> None:
+    # 현재 add는 같은 shape 또는 scalar constant만 허용한다.
+    graph = NodeGraph()
+    x = graph.input("x", shape=(2, 3))
+    y = graph.input("y", shape=(3, 2))
+
+    with pytest.raises(ValueError, match=r"add shape mismatch: \(2, 3\) vs \(3, 2\)"):
+        x + y
+
+
+def test_add_rejects_dtype_mismatch() -> None:
+    # dtype이 다르면 같은 shape이라도 add 의미 규칙에서 거부한다.
+    graph = NodeGraph()
+    x = graph.input("x", shape=(2, 2), dtype="f32")
+    y = graph.input("y", shape=(2, 2), dtype="i32")
+
+    with pytest.raises(ValueError, match="add dtype mismatch: f32 vs i32"):
+        x + y
+
+
+def test_add_rejects_device_mismatch() -> None:
+    # device가 다르면 같은 shape/dtype이라도 add 의미 규칙에서 거부한다.
+    graph = NodeGraph()
+    x = graph.input("x", shape=(2, 2), device="cpu")
+    y = graph.input("y", shape=(2, 2), device="gpu")
+
+    with pytest.raises(ValueError, match="add device mismatch: cpu vs gpu"):
+        x + y

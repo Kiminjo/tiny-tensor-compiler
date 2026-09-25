@@ -155,6 +155,10 @@ graph.save_image("assets/graph-recording.png")
 It is for graph capture and debugging; numeric execution comes later through
 the interpreter and MLIR/native paths.
 
+`add` and `relu` metadata is checked through small operator rules. For now,
+`add` accepts equal shapes or scalar constants, and rejects shape, dtype, or
+device mismatches.
+
 ## Reference Interpreter
 
 Use `evaluate` to run the captured graph directly in Python:

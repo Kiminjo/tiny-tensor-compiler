@@ -144,6 +144,8 @@ class NodeGraph:
     def add(self, lhs: Tensor | Real, rhs: Tensor | Real) -> Tensor:
         """덧셈 연산을 기록한다. 실제 덧셈 계산은 하지 않는다."""
 
+        from tiny_tensor_compiler.op_rules import infer_add
+
         # 사용자는 `x + 1`처럼 Python 숫자를 섞어 쓸 수 있다. 그래프 IR에서는
         # 모든 입력이 Node여야 하므로 숫자는 즉시 constant Tensor로 감싼다.
         if not isinstance(lhs, Tensor):
@@ -154,17 +156,14 @@ class NodeGraph:
         self._require_same_graph(lhs)
         self._require_same_graph(rhs)
 
-        # 지금은 M1 범위라 최소 shape 규칙만 검사한다. dtype/device 호환성,
-        # 더 넓은 broadcasting, 연산별 타입 제약은 M2의 shape/dtype inference에서
-        # 별도 규칙으로 확장한다.
-        result_shape = _select_elementwise_shape(lhs.shape, rhs.shape)
+        result = infer_add(_meta(lhs), _meta(rhs))
 
         node = self._append_node(
             op="add",
             inputs=(lhs.node, rhs.node),
-            shape=result_shape,
-            dtype=lhs.dtype,
-            device=lhs.device,
+            shape=result.shape,
+            dtype=result.dtype,
+            device=result.device,
             attrs={},
         )
         return Tensor(graph=self, node=node)
@@ -172,13 +171,16 @@ class NodeGraph:
     def relu(self, value: Tensor) -> Tensor:
         """ReLU 연산을 기록한다. 음수를 0으로 바꾸는 계산은 나중 실행 단계에서 한다."""
 
+        from tiny_tensor_compiler.op_rules import infer_relu
+
         self._require_same_graph(value)
+        result = infer_relu(_meta(value))
         node = self._append_node(
             op="relu",
             inputs=(value.node,),
-            shape=value.shape,
-            dtype=value.dtype,
-            device=value.device,
+            shape=result.shape,
+            dtype=result.dtype,
+            device=result.device,
             attrs={},
         )
         return Tensor(graph=self, node=node)
@@ -246,23 +248,27 @@ class NodeGraph:
         plt.close()
 
 
-def _select_elementwise_shape(lhs: Shape, rhs: Shape) -> Shape:
-    """최소 elementwise shape 규칙.
+def _meta(value: Tensor):
+    """Tensor에서 op rule이 필요한 메타데이터만 뽑아낸다.
 
-    M2에서 제대로 된 broadcasting/shape inference를 만들 예정이므로 지금은
-    "같은 shape끼리 더하기"와 "스칼라 상수 더하기"만 허용한다.
+    `op_rules`는 graph/node 구조 전체를 알 필요가 없다. add/relu 같은 연산
+    규칙은 shape/dtype/device만 보면 되므로, Tensor를 작은 TensorMeta로 바꿔
+    넘긴다. 함수 안 import는 graph.py와 op_rules.py의 순환 import를 피하기 위한
+    최소 장치다.
     """
 
-    if lhs == rhs:
-        return lhs
-    if lhs == ():
-        return rhs
-    if rhs == ():
-        return lhs
-    raise ValueError(f"Incompatible elementwise shapes: {lhs} and {rhs}")
+    from tiny_tensor_compiler.op_rules import TensorMeta
+
+    return TensorMeta(shape=value.shape, dtype=value.dtype, device=value.device)
 
 
 def _format_node(node: Node) -> str:
+    """pretty 출력용으로 Node 하나를 한 줄 문자열로 바꾼다.
+
+    이 함수는 컴파일러 의미를 바꾸지 않는다. 사람이 graph capture 결과를 읽고
+    디버깅하기 쉽도록 `%2 = add %0, %1 ...` 형태의 작은 텍스트 IR을 만든다.
+    """
+
     inputs = ", ".join(f"%{input_node.id}" for input_node in node.inputs)
     input_text = f" {inputs}" if inputs else ""
     attrs = _format_attrs(node)
@@ -274,6 +280,12 @@ def _format_node(node: Node) -> str:
 
 
 def _format_attrs(node: Node) -> str:
+    """Node별로 pretty 출력에 보여줄 attrs만 고른다.
+
+    모든 attrs를 무조건 출력하면 노이즈가 늘어난다. 현재는 input의 name과
+    constant의 value처럼 그래프를 이해하는 데 바로 필요한 정보만 보여준다.
+    """
+
     if node.op == "input":
         return f"name={node.attrs['name']}"
     if node.op == "constant":
@@ -282,6 +294,8 @@ def _format_attrs(node: Node) -> str:
 
 
 def _node_label(node: Node) -> str:
+    """NetworkX 이미지에 표시할 짧은 노드 라벨을 만든다."""
+
     if node.op == "input":
         return f"%{node.id}\\ninput {node.attrs['name']}"
     if node.op == "constant":
