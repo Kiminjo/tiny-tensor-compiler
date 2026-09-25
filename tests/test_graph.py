@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from tiny_tensor_compiler.graph import NodeGraph, trace
+from tiny_tensor_compiler.graph import NodeGraph, _node_label, _node_positions, trace
 
 
 def test_tensor_operations_record_nodes_without_eager_values() -> None:
@@ -127,6 +127,32 @@ def test_save_image_writes_networkx_graph_png(tmp_path: Path) -> None:
     graph.save_image(output_path)
 
     assert output_path.read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
+
+
+def test_graph_image_labels_use_real_newlines_without_literal_escape_text() -> None:
+    # 이미지 라벨은 `%0\ninput x`처럼 실제 줄바꿈을 써야 한다. 문자열 `\\n`이
+    # 그대로 들어가면 PNG에 백슬래시-n 텍스트가 찍혀서 그래프를 읽기 어렵다.
+    graph = NodeGraph()
+    x = graph.input("x", shape=(2, 2))
+
+    label = _node_label(x.node)
+
+    assert label == "%0\ninput x"
+    assert "\\n" not in label
+    assert label == label.strip()
+
+
+def test_graph_image_positions_flow_from_inputs_down_to_outputs() -> None:
+    # 시각화 좌표는 input 노드를 위쪽에 두고, 연산이 진행될수록 아래로 내려가게 한다.
+    # 실패하면 save_image의 레이아웃 helper인 _node_positions를 먼저 확인한다.
+    graph, _ = trace(lambda x: (x + 1).relu(), {"x": (2, 2)})
+
+    positions = _node_positions(graph.nodes)
+
+    assert positions[graph.nodes[0].id][1] == 0
+    assert positions[graph.nodes[1].id][1] == 0
+    assert positions[graph.nodes[2].id][1] == -1
+    assert positions[graph.nodes[3].id][1] == -2
 
 
 def test_add_rejects_non_scalar_shape_mismatch() -> None:

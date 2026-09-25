@@ -256,9 +256,9 @@ class NodeGraph:
             for input_node in node.inputs:
                 graph.add_edge(input_node.id, node.id)
 
-        positions = nx.spring_layout(graph, seed=0)
+        positions = _node_positions(self.nodes)
         labels = nx.get_node_attributes(graph, "label")
-        plt.figure(figsize=(max(4, len(self.nodes) * 1.5), 3))
+        plt.figure(figsize=(max(4, len(self.nodes) * 1.5), max(3, len(self.nodes))))
         nx.draw(
             graph,
             positions,
@@ -323,10 +323,34 @@ def _node_label(node: Node) -> str:
     """NetworkX 이미지에 표시할 짧은 노드 라벨을 만든다."""
 
     if node.op == "input":
-        return f"%{node.id}\\ninput {node.attrs['name']}"
+        return "\n".join([f"%{node.id}", f"input {node.attrs['name']}"]).strip()
     if node.op == "constant":
-        return f"%{node.id}\\nconstant {node.attrs['value']}"
-    return f"%{node.id}\\n{node.op}"
+        return "\n".join([f"%{node.id}", f"constant {node.attrs['value']}"]).strip()
+    return "\n".join([f"%{node.id}", node.op]).strip()
+
+
+def _node_positions(nodes: list[Node]) -> dict[int, tuple[float, float]]:
+    """입력에서 출력으로 내려가는 단순한 top-down 위치를 만든다.
+
+    spring_layout은 보기에는 자연스럽지만 매번 노드가 흩어져 교육용 그래프 흐름을
+    읽기 어렵다. 여기서는 각 노드의 depth를 "입력으로부터 몇 단계 떨어졌는가"로
+    계산해서 입력은 위쪽, 결과에 가까운 노드는 아래쪽에 둔다.
+    """
+
+    depths: dict[int, int] = {}
+    for node in nodes:
+        depths[node.id] = 0 if not node.inputs else max(depths[input_node.id] for input_node in node.inputs) + 1
+
+    layers: dict[int, list[Node]] = {}
+    for node in nodes:
+        layers.setdefault(depths[node.id], []).append(node)
+
+    positions: dict[int, tuple[float, float]] = {}
+    for depth, layer_nodes in layers.items():
+        width = len(layer_nodes) - 1
+        for index, node in enumerate(layer_nodes):
+            positions[node.id] = (index - width / 2, -depth)
+    return positions
 
 
 def trace(fn: Callable[..., Tensor], input_specs: InputSpecs) -> tuple[NodeGraph, Tensor]:
