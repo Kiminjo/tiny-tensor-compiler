@@ -53,6 +53,22 @@ def test_shared_tensor_reuses_the_same_node_reference() -> None:
     assert final_add.inputs == (graph.nodes[2], shared.node)
 
 
+def test_matmul_operator_records_node_and_result_shape() -> None:
+    # `x @ w`는 2D 행렬곱을 뜻한다. graph capture 단계에서는 계산하지 않고,
+    # matmul 노드와 결과 metadata만 기록한다.
+    graph = NodeGraph()
+    x = graph.input("x", shape=(2, 3))
+    w = graph.input("w", shape=(3, 4))
+
+    y = x @ w
+
+    assert [node.op for node in graph.nodes] == ["input", "input", "matmul"]
+    assert y.shape == (2, 4)
+    assert y.dtype == "f32"
+    assert y.device == "cpu"
+    assert y.node.inputs == (x.node, w.node)
+
+
 def test_trace_runs_function_with_fake_tensors_and_returns_graph() -> None:
     # trace는 fake Tensor로 Python 함수를 실행해서 그래프만 캡처한다.
     # 여기서 `1`은 shape=()인 scalar constant라서 x의 shape=(2, 2)에 허용된다.
@@ -128,3 +144,41 @@ def test_add_rejects_device_mismatch() -> None:
 
     with pytest.raises(ValueError, match="add device mismatch: cpu vs gpu"):
         x + y
+
+
+def test_matmul_rejects_non_2d_inputs() -> None:
+    # 이번 단계의 matmul은 교육용 최소 범위로 2D 행렬곱만 지원한다.
+    graph = NodeGraph()
+    x = graph.input("x", shape=(2, 3, 4))
+    w = graph.input("w", shape=(4, 5))
+
+    with pytest.raises(ValueError, match=r"matmul expects 2D inputs: \(2, 3, 4\) vs \(4, 5\)"):
+        x @ w
+
+
+def test_matmul_rejects_inner_dimension_mismatch() -> None:
+    # (M, K) @ (K, N)에서 왼쪽 K와 오른쪽 K가 같아야 한다.
+    graph = NodeGraph()
+    x = graph.input("x", shape=(2, 3))
+    w = graph.input("w", shape=(4, 5))
+
+    with pytest.raises(ValueError, match=r"matmul inner dimension mismatch: 3 vs 4"):
+        x @ w
+
+
+def test_matmul_rejects_dtype_mismatch() -> None:
+    graph = NodeGraph()
+    x = graph.input("x", shape=(2, 3), dtype="f32")
+    w = graph.input("w", shape=(3, 4), dtype="i32")
+
+    with pytest.raises(ValueError, match="matmul dtype mismatch: f32 vs i32"):
+        x @ w
+
+
+def test_matmul_rejects_device_mismatch() -> None:
+    graph = NodeGraph()
+    x = graph.input("x", shape=(2, 3), device="cpu")
+    w = graph.input("w", shape=(3, 4), device="gpu")
+
+    with pytest.raises(ValueError, match="matmul device mismatch: cpu vs gpu"):
+        x @ w

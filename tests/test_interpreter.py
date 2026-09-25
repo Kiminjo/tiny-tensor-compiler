@@ -25,6 +25,21 @@ def test_evaluate_runs_graph_with_shared_intermediate() -> None:
     assert result == [-2.0, 8.0, 12.0]
 
 
+def test_evaluate_runs_matmul_graph() -> None:
+    graph, output = trace(lambda x, w: x @ w, {"x": (2, 3), "w": (3, 2)})
+
+    result = evaluate(
+        graph,
+        output,
+        {
+            "x": [[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]],
+            "w": [[7.0, 8.0], [9.0, 10.0], [11.0, 12.0]],
+        },
+    )
+
+    assert result == [[58.0, 64.0], [139.0, 154.0]]
+
+
 def test_evaluate_requires_input_values_by_name() -> None:
     graph, output = trace(lambda x: x.relu(), {"x": (1,)})
 

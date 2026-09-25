@@ -37,6 +37,24 @@ def infer_relu(value: TensorMeta) -> TensorMeta:
     return value
 
 
+def infer_matmul(lhs: TensorMeta, rhs: TensorMeta) -> TensorMeta:
+    if lhs.dtype != rhs.dtype:
+        raise ValueError(f"matmul dtype mismatch: {lhs.dtype} vs {rhs.dtype}")
+    if lhs.device != rhs.device:
+        raise ValueError(f"matmul device mismatch: {lhs.device} vs {rhs.device}")
+    if len(lhs.shape) != 2 or len(rhs.shape) != 2:
+        raise ValueError(f"matmul expects 2D inputs: {lhs.shape} vs {rhs.shape}")
+
+    m, lhs_k = lhs.shape
+    rhs_k, n = rhs.shape
+    if lhs_k != rhs_k:
+        raise ValueError(f"matmul inner dimension mismatch: {lhs_k} vs {rhs_k}")
+
+    # (M, K) @ (K, N) -> (M, N). 지금은 큰 그림 학습을 위해 2D만 지원하고,
+    # batch matmul/broadcasting은 나중에 graph-level inference가 필요해질 때 확장한다.
+    return TensorMeta(shape=(m, n), dtype=lhs.dtype, device=lhs.device)
+
+
 def _elementwise_shape(op: str, lhs: Shape, rhs: Shape) -> Shape:
     if lhs == rhs:
         return lhs

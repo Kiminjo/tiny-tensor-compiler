@@ -27,6 +27,9 @@ def evaluate(graph: NodeGraph, output: Tensor, inputs: dict[str, Value]) -> Valu
         elif node.op == "add":
             lhs, rhs = _input_values(node, values)
             values[node.id] = _add(lhs, rhs)
+        elif node.op == "matmul":
+            lhs, rhs = _input_values(node, values)
+            values[node.id] = _matmul(lhs, rhs)
         elif node.op == "relu":
             (value,) = _input_values(node, values)
             values[node.id] = _relu(value)
@@ -69,3 +72,20 @@ def _relu(value: Value) -> Value:
     if isinstance(value, list):
         return [_relu(item) for item in value]
     return max(value, 0)
+
+
+def _matmul(lhs: Value, rhs: Value) -> Value:
+    """Python list로 표현한 2D 행렬곱을 계산한다.
+
+    typecheck 단계에서 이미 shape가 (M, K), (K, N)인지 검증했으므로 여기서는
+    reference executor답게 의미가 잘 보이는 3중 반복문만 둔다.
+    """
+
+    if not isinstance(lhs, list) or not isinstance(rhs, list):
+        raise TypeError("matmul expects 2D list inputs")
+
+    rhs_columns = list(zip(*rhs, strict=True))
+    return [
+        [sum(left * right for left, right in zip(lhs_row, rhs_column, strict=True)) for rhs_column in rhs_columns]
+        for lhs_row in lhs
+    ]

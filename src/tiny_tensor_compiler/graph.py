@@ -74,6 +74,9 @@ class Tensor:
     def __radd__(self, other: Real) -> Tensor:
         return self.graph.add(other, self)
 
+    def __matmul__(self, other: Tensor) -> Tensor:
+        return self.graph.matmul(self, other)
+
     # 일반 메서드 호출도 graph capture 경로다. `(x + 1).relu()`는 Python이
     # 이 메서드를 호출하고, 아래 NodeGraph.relu가 relu 노드를 기록한다.
     def relu(self) -> Tensor:
@@ -160,6 +163,29 @@ class NodeGraph:
 
         node = self._append_node(
             op="add",
+            inputs=(lhs.node, rhs.node),
+            shape=result.shape,
+            dtype=result.dtype,
+            device=result.device,
+            attrs={},
+        )
+        return Tensor(graph=self, node=node)
+
+    def matmul(self, lhs: Tensor, rhs: Tensor) -> Tensor:
+        """2D 행렬곱 연산을 기록한다. 실제 곱셈과 합산은 interpreter가 맡는다."""
+
+        from tiny_tensor_compiler.op_rules import infer_matmul
+
+        self._require_same_graph(lhs)
+        self._require_same_graph(rhs)
+
+        # matmul의 의미 검사는 add보다 연산 의존적이다. 여기서 shape를 직접
+        # 만지지 않고 op rule로 넘겨야 나중에 MLIR lowering 전 검증 규칙과
+        # 같은 기준을 공유할 수 있다.
+        result = infer_matmul(_meta(lhs), _meta(rhs))
+
+        node = self._append_node(
+            op="matmul",
             inputs=(lhs.node, rhs.node),
             shape=result.shape,
             dtype=result.dtype,
