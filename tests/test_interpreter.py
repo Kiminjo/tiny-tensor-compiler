@@ -60,6 +60,27 @@ def test_evaluate_runs_relu_matmul_add_pipeline_with_expanded_bias() -> None:
     assert result == [[2.0, 0.0], [2.0, 4.0]]
 
 
+def test_evaluate_runs_relu_matmul_add_pipeline_with_1d_bias() -> None:
+    # PyTorch Linear에 더 가까운 형태다. matmul 결과는 (batch, out_features)이고,
+    # bias는 (out_features,)라서 각 batch row에 같은 bias vector를 더한다.
+    def model(x, w, b):
+        return (x @ w + b).relu()
+
+    graph, output = trace(model, {"x": (2, 3), "w": (3, 2), "b": (2,)})
+
+    result = evaluate(
+        graph,
+        output,
+        {
+            "x": [[1.0, -2.0, 3.0], [-1.0, 0.0, 2.0]],
+            "w": [[2.0, -1.0], [0.5, 4.0], [-3.0, 2.0]],
+            "b": [10.0, -1.0],
+        },
+    )
+
+    assert result == [[2.0, 0.0], [2.0, 4.0]]
+
+
 def test_evaluate_requires_input_values_by_name() -> None:
     graph, output = trace(lambda x: x.relu(), {"x": (1,)})
 

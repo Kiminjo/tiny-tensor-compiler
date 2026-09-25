@@ -82,6 +82,29 @@ def test_trace_records_relu_matmul_add_pipeline_with_expanded_bias() -> None:
     assert output.shape == (2, 4)
 
 
+def test_add_supports_2d_tensor_plus_1d_bias_shape() -> None:
+    # 제한된 bias broadcasting 규칙이다. Linear 결과 (batch, out_features)에
+    # bias (out_features,)를 더하면 결과 shape는 그대로 (batch, out_features)다.
+    graph = NodeGraph()
+    activations = graph.input("activations", shape=(2, 4))
+    bias = graph.input("bias", shape=(4,))
+
+    output = activations + bias
+
+    assert output.shape == (2, 4)
+
+
+def test_add_supports_1d_bias_plus_2d_tensor_shape() -> None:
+    # add는 교환 가능한 연산이므로 bias가 왼쪽에 와도 같은 broadcasting을 허용한다.
+    graph = NodeGraph()
+    bias = graph.input("bias", shape=(4,))
+    activations = graph.input("activations", shape=(2, 4))
+
+    output = bias + activations
+
+    assert output.shape == (2, 4)
+
+
 def test_trace_runs_function_with_fake_tensors_and_returns_graph() -> None:
     # trace는 fake Tensor로 Python 함수를 실행해서 그래프만 캡처한다.
     # 여기서 `1`은 shape=()인 scalar constant라서 x의 shape=(2, 2)에 허용된다.
@@ -163,6 +186,17 @@ def test_add_rejects_non_scalar_shape_mismatch() -> None:
 
     with pytest.raises(ValueError, match=r"add shape mismatch: \(2, 3\) vs \(3, 2\)"):
         x + y
+
+
+def test_add_rejects_2d_tensor_plus_wrong_1d_bias_shape() -> None:
+    # 제한된 bias broadcasting은 마지막 차원이 같을 때만 허용한다.
+    # 실패하면 _elementwise_shape의 (M, N) + (N,) 조건을 확인한다.
+    graph = NodeGraph()
+    activations = graph.input("activations", shape=(2, 4))
+    bias = graph.input("bias", shape=(3,))
+
+    with pytest.raises(ValueError, match=r"add shape mismatch: \(2, 4\) vs \(3,\)"):
+        activations + bias
 
 
 def test_add_rejects_dtype_mismatch() -> None:

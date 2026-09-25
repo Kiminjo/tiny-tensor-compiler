@@ -57,6 +57,14 @@ def _add(lhs: Value, rhs: Value) -> Value:
     if not isinstance(lhs, list) and isinstance(rhs, list):
         lhs = [lhs for _ in rhs]
 
+    # 제한된 bias broadcasting이다. 2D list의 각 row에 같은 1D bias vector를
+    # 더한다. type/shape rule은 이미 op_rules에서 확인하지만, interpreter도
+    # 실제 Python 값 구조에 맞춰 같은 의미를 실행해야 한다.
+    if _is_2d_value(lhs) and _is_1d_value(rhs):
+        return [_add(row, rhs) for row in lhs]
+    if _is_1d_value(lhs) and _is_2d_value(rhs):
+        return [_add(lhs, row) for row in rhs]
+
     # 양쪽이 모두 list이면 같은 위치의 원소끼리 재귀적으로 더한다. 재귀를 쓰면
     # [[1, 2], [3, 4]] 같은 2D 값도 같은 규칙으로 처리할 수 있다.
     if isinstance(lhs, list) and isinstance(rhs, list):
@@ -89,3 +97,11 @@ def _matmul(lhs: Value, rhs: Value) -> Value:
         [sum(left * right for left, right in zip(lhs_row, rhs_column, strict=True)) for rhs_column in rhs_columns]
         for lhs_row in lhs
     ]
+
+
+def _is_1d_value(value: Value) -> bool:
+    return isinstance(value, list) and all(not isinstance(item, list) for item in value)
+
+
+def _is_2d_value(value: Value) -> bool:
+    return isinstance(value, list) and all(_is_1d_value(row) for row in value)

@@ -62,4 +62,14 @@ def _elementwise_shape(op: str, lhs: Shape, rhs: Shape) -> Shape:
         return rhs
     if rhs == ():
         return lhs
+    if _is_2d_plus_1d_bias(lhs, rhs):
+        return lhs
+    if _is_2d_plus_1d_bias(rhs, lhs):
+        return rhs
     raise ValueError(f"{op} shape mismatch: {lhs} vs {rhs}")
+
+
+def _is_2d_plus_1d_bias(matrix: Shape, bias: Shape) -> bool:
+    # Linear 계열에서 자주 나오는 최소 broadcasting만 허용한다.
+    # (batch, out_features) + (out_features,) -> (batch, out_features)
+    return len(matrix) == 2 and len(bias) == 1 and matrix[1] == bias[0]
