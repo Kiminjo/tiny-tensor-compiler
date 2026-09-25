@@ -127,10 +127,29 @@ def model(x):
     return (x + 1).relu()
 
 graph, output = trace(model, {"x": (2, 2)})
-
-print([node.op for node in graph.nodes])
-# ["input", "constant", "add", "relu"]
 ```
+
+This creates a graph IR without running eager numeric computation. Inspect it
+as text:
+
+```python
+print(graph.pretty())
+```
+
+```text
+%0 = input name=x shape=(2, 2) dtype=f32 device=cpu
+%1 = constant value=1 shape=() dtype=f32 device=cpu
+%2 = add %0, %1 shape=(2, 2) dtype=f32 device=cpu
+%3 = relu %2 shape=(2, 2) dtype=f32 device=cpu
+```
+
+Or save it as an image:
+
+```python
+graph.save_image("assets/graph-recording.png")
+```
+
+![Captured graph IR](assets/graph-recording.png)
 
 `trace` runs the Python function with fake tensors that carry metadata only.
 It is for graph capture and debugging; numeric execution comes later through

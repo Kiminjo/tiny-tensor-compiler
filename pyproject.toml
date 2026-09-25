@@ -4,7 +4,10 @@ version = "0.1.0"
 description = "A tiny tensor compiler that lowers a Python tensor graph through MLIR/LLVM CLI tools."
 readme = "README.md"
 requires-python = ">=3.12,<3.13"
-dependencies = []
+dependencies = [
+    "matplotlib>=3.11.2",
+    "networkx>=3.7",
+]
 
 [dependency-groups]
 dev = [

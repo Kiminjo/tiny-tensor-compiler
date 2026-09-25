@@ -14,6 +14,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from numbers import Real
+from pathlib import Path
 from typing import Any, Literal
 
 Shape = tuple[int, ...]
@@ -185,6 +186,43 @@ class NodeGraph:
         if value.graph is not self:
             raise ValueError("Cannot combine tensors from different graphs.")
 
+    def pretty(self) -> str:
+        """디버깅용으로 그래프를 사람이 읽기 쉬운 한 줄 IR 목록으로 출력한다."""
+
+        return "\n".join(_format_node(node) for node in self.nodes)
+
+    def save_image(self, path: str | Path) -> None:
+        """NetworkX와 matplotlib으로 그래프 이미지를 PNG 등으로 저장한다."""
+
+        import matplotlib
+        import networkx as nx
+
+        matplotlib.use("Agg")
+        from matplotlib import pyplot as plt
+
+        graph = nx.DiGraph()
+        for node in self.nodes:
+            graph.add_node(node.id, label=_node_label(node))
+            for input_node in node.inputs:
+                graph.add_edge(input_node.id, node.id)
+
+        positions = nx.spring_layout(graph, seed=0)
+        labels = nx.get_node_attributes(graph, "label")
+        plt.figure(figsize=(max(4, len(self.nodes) * 1.5), 3))
+        nx.draw(
+            graph,
+            positions,
+            labels=labels,
+            with_labels=True,
+            node_color="#f8fafc",
+            edgecolors="#334155",
+            node_size=2400,
+            font_size=8,
+            arrows=True,
+        )
+        plt.savefig(path)
+        plt.close()
+
 
 def _select_elementwise_shape(lhs: Shape, rhs: Shape) -> Shape:
     """최소 elementwise shape 규칙.
@@ -200,6 +238,33 @@ def _select_elementwise_shape(lhs: Shape, rhs: Shape) -> Shape:
     if rhs == ():
         return lhs
     raise ValueError(f"Incompatible elementwise shapes: {lhs} and {rhs}")
+
+
+def _format_node(node: Node) -> str:
+    inputs = ", ".join(f"%{input_node.id}" for input_node in node.inputs)
+    input_text = f" {inputs}" if inputs else ""
+    attrs = _format_attrs(node)
+    attr_text = f" {attrs}" if attrs else ""
+    return (
+        f"%{node.id} = {node.op}{input_text}{attr_text} "
+        f"shape={node.shape} dtype={node.dtype} device={node.device}"
+    )
+
+
+def _format_attrs(node: Node) -> str:
+    if node.op == "input":
+        return f"name={node.attrs['name']}"
+    if node.op == "constant":
+        return f"value={node.attrs['value']}"
+    return ""
+
+
+def _node_label(node: Node) -> str:
+    if node.op == "input":
+        return f"%{node.id}\\ninput {node.attrs['name']}"
+    if node.op == "constant":
+        return f"%{node.id}\\nconstant {node.attrs['value']}"
+    return f"%{node.id}\\n{node.op}"
 
 
 def trace(fn: Callable[..., Tensor], input_specs: InputSpecs) -> tuple[NodeGraph, Tensor]:

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from pathlib import Path
+
 from tiny_tensor_compiler.graph import NodeGraph, trace
 
 
@@ -66,3 +68,23 @@ def test_trace_supports_multiple_inputs() -> None:
     assert [node.attrs.get("name") for node in graph.nodes[:2]] == ["x", "bias"]
     assert [node.op for node in graph.nodes] == ["input", "input", "add", "relu"]
     assert output.node.inputs == (graph.nodes[2],)
+
+
+def test_pretty_formats_graph_for_debugging() -> None:
+    graph, _ = trace(lambda x: (x + 1).relu(), {"x": (2, 2)})
+
+    assert graph.pretty() == (
+        "%0 = input name=x shape=(2, 2) dtype=f32 device=cpu\n"
+        "%1 = constant value=1 shape=() dtype=f32 device=cpu\n"
+        "%2 = add %0, %1 shape=(2, 2) dtype=f32 device=cpu\n"
+        "%3 = relu %2 shape=(2, 2) dtype=f32 device=cpu"
+    )
+
+
+def test_save_image_writes_networkx_graph_png(tmp_path: Path) -> None:
+    graph, _ = trace(lambda x: (x + 1).relu(), {"x": (2, 2)})
+    output_path = tmp_path / "graph.png"
+
+    graph.save_image(output_path)
+
+    assert output_path.read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
