@@ -79,6 +79,24 @@ On Linux the shared library usually ends in `.so`; on macOS it usually ends in
 `.dylib`. In this project, `.so` in the design docs means "shared library" in
 the general sense.
 
+## Minimal MLIR Example
+
+A hand-written MLIR example lives outside `src` so it stays separate from the
+compiler implementation:
+
+```bash
+examples/mlir/minimal_add.mlir
+```
+
+Run its integration check with:
+
+```bash
+uv run pytest tests/test_mlir_examples.py
+```
+
+That test verifies the MLIR text with `mlir-opt`, lowers it toward LLVM dialect,
+and translates it to LLVM IR with `mlir-translate`.
+
 ## Development
 
 ```bash
