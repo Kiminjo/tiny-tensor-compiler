@@ -11,6 +11,7 @@ Tensor API -> Node graph 기록 -> shape/type inference -> MLIR lowering
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from numbers import Real
 from typing import Any, Literal
@@ -18,6 +19,7 @@ from typing import Any, Literal
 Shape = tuple[int, ...]
 DataType = Literal["f32", "i32"]
 Device = Literal["cpu"]
+InputSpecs = dict[str, Shape]
 
 
 @dataclass(frozen=True)
@@ -84,7 +86,7 @@ class NodeGraph:
         shape: Shape,
         dtype: DataType = "f32",
         device: Device = "cpu",
-    ) -> Node:
+    ) -> Tensor:
         """외부에서 들어오는 입력 텐서를 그래프 시작 노드로 기록한다."""
 
         node = self._append_node(
@@ -198,3 +200,19 @@ def _select_elementwise_shape(lhs: Shape, rhs: Shape) -> Shape:
     if rhs == ():
         return lhs
     raise ValueError(f"Incompatible elementwise shapes: {lhs} and {rhs}")
+
+
+def trace(fn: Callable[..., Tensor], input_specs: InputSpecs) -> tuple[NodeGraph, Tensor]:
+    """함수를 fake Tensor로 실행해서 NodeGraph만 기록한다.
+
+    PyTorch Dynamo/FakeTensor 비유로 보면, 실제 숫자 배열 대신 shape만 가진
+    `Tensor`를 함수 인자로 넣고 한 번 실행한다. 그러면 Python 연산자 오버로드가
+    실제 계산 대신 `Node`를 쌓는다.
+    """
+
+    graph = NodeGraph()
+    inputs = {name: graph.input(name, shape) for name, shape in input_specs.items()}
+    output = fn(**inputs)
+    if output.graph is not graph:
+        raise ValueError("Traced function returned a tensor from a different graph.")
+    return graph, output

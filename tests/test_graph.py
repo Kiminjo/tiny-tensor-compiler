@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from tiny_tensor_compiler.graph import NodeGraph
+from tiny_tensor_compiler.graph import NodeGraph, trace
 
 
 def test_tensor_operations_record_nodes_without_eager_values() -> None:
@@ -44,3 +44,25 @@ def test_shared_tensor_reuses_the_same_node_reference() -> None:
 
     assert [node.op for node in graph.nodes] == ["input", "add", "relu", "add"]
     assert final_add.inputs == (graph.nodes[2], shared.node)
+
+
+def test_trace_runs_function_with_fake_tensors_and_returns_graph() -> None:
+    def model(x):
+        return (x + 1).relu()
+
+    graph, output = trace(model, {"x": (2, 2)})
+
+    assert [node.op for node in graph.nodes] == ["input", "constant", "add", "relu"]
+    assert output.node is graph.nodes[-1]
+    assert output.shape == (2, 2)
+
+
+def test_trace_supports_multiple_inputs() -> None:
+    def model(x, bias):
+        return (x + bias).relu()
+
+    graph, output = trace(model, {"x": (2, 2), "bias": (2, 2)})
+
+    assert [node.attrs.get("name") for node in graph.nodes[:2]] == ["x", "bias"]
+    assert [node.op for node in graph.nodes] == ["input", "input", "add", "relu"]
+    assert output.node.inputs == (graph.nodes[2],)

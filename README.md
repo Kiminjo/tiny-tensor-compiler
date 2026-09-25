@@ -118,6 +118,24 @@ operation, its inputs, and metadata. These APIs do not run eager numeric
 computation yet; they only record the graph that later stages will lower to
 MLIR.
 
+For a Dynamo/FakeTensor-style entry point, use `trace`:
+
+```python
+from tiny_tensor_compiler import trace
+
+def model(x):
+    return (x + 1).relu()
+
+graph, output = trace(model, {"x": (2, 2)})
+
+print([node.op for node in graph.nodes])
+# ["input", "constant", "add", "relu"]
+```
+
+`trace` runs the Python function with fake tensors that carry metadata only.
+It is for graph capture and debugging; numeric execution comes later through
+the interpreter and MLIR/native paths.
+
 ## Development
 
 ```bash
