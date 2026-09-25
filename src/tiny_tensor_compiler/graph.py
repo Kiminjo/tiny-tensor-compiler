@@ -338,7 +338,14 @@ def trace(fn: Callable[..., Tensor], input_specs: InputSpecs) -> tuple[NodeGraph
     """
 
     graph = NodeGraph()
+    # input_specs에는 모델의 시작점인 입력 텐서 metadata만 들어 있다.
+    # 따라서 이 단계에서 그래프에 추가되는 것은 input 노드뿐이다.
     inputs = {name: graph.input(name, shape) for name, shape in input_specs.items()}
+
+    # 실제 연산 노드는 여기서 모델 함수를 실행하는 동안 추가된다. 예를 들어
+    # 함수 본문에 `x @ w + b`가 있으면 Python 연산자 오버로드가
+    # Tensor.__matmul__ -> NodeGraph.matmul, Tensor.__add__ -> NodeGraph.add를
+    # 호출하면서 matmul/add 노드를 순서대로 기록한다.
     output = fn(**inputs)
     if output.graph is not graph:
         raise ValueError("Traced function returned a tensor from a different graph.")

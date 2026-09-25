@@ -69,6 +69,19 @@ def test_matmul_operator_records_node_and_result_shape() -> None:
     assert y.node.inputs == (x.node, w.node)
 
 
+def test_trace_records_relu_matmul_add_pipeline_with_expanded_bias() -> None:
+    # PyTorch Linear의 수식은 input @ weight.T + bias다. 지금 컴파일러는 transpose와
+    # 1D bias broadcasting을 아직 지원하지 않으므로, weight.T에 해당하는 shape와
+    # batch 차원까지 펼친 bias를 넣어 같은 핵심 파이프라인을 먼저 검증한다.
+    def model(x, w, b):
+        return (x @ w + b).relu()
+
+    graph, output = trace(model, {"x": (2, 3), "w": (3, 4), "b": (2, 4)})
+
+    assert [node.op for node in graph.nodes] == ["input", "input", "input", "matmul", "add", "relu"]
+    assert output.shape == (2, 4)
+
+
 def test_trace_runs_function_with_fake_tensors_and_returns_graph() -> None:
     # trace는 fake Tensor로 Python 함수를 실행해서 그래프만 캡처한다.
     # 여기서 `1`은 shape=()인 scalar constant라서 x의 shape=(2, 2)에 허용된다.
