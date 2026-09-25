@@ -65,12 +65,17 @@ class Tensor:
     def device(self) -> Device:
         return self.node.device
 
+    # Graph capture 진입점이다. Python이 `x + y`를 만나면 `Tensor.__add__`를
+    # 호출하고, 우리는 실제 덧셈 대신 NodeGraph에 add 노드를 기록한다. 새로운
+    # Python 연산자 문법을 지원하려면 이 근처에 dunder method를 추가한다.
     def __add__(self, other: Tensor | Real) -> Tensor:
         return self.graph.add(self, other)
 
     def __radd__(self, other: Real) -> Tensor:
         return self.graph.add(other, self)
 
+    # 일반 메서드 호출도 graph capture 경로다. `(x + 1).relu()`는 Python이
+    # 이 메서드를 호출하고, 아래 NodeGraph.relu가 relu 노드를 기록한다.
     def relu(self) -> Tensor:
         return self.graph.relu(self)
 
@@ -123,6 +128,19 @@ class NodeGraph:
         )
         return Tensor(graph=self, node=node)
 
+    # -------------------------------------------------------------------------
+    # Graph Capture용 fake 연산
+    #
+    # 이 아래 메서드들은 실제 숫자 계산을 하지 않는다. Tensor API 호출을 받아
+    # 내부 Graph IR(Node)로 기록하는 역할만 한다. 새로운 연산을 추가할 때는
+    # 보통 다음 항목을 함께 추가한다.
+    #
+    # 1. Tensor의 사용자 API 또는 dunder method
+    # 2. NodeGraph의 fake 연산 기록 메서드
+    # 3. interpreter의 reference 실행 규칙
+    # 4. 나중 단계의 shape/dtype inference, MLIR lowering, optimization 규칙
+    # -------------------------------------------------------------------------
+
     def add(self, lhs: Tensor | Real, rhs: Tensor | Real) -> Tensor:
         """덧셈 연산을 기록한다. 실제 덧셈 계산은 하지 않는다."""
 
@@ -135,6 +153,10 @@ class NodeGraph:
 
         self._require_same_graph(lhs)
         self._require_same_graph(rhs)
+
+        # 지금은 M1 범위라 최소 shape 규칙만 검사한다. dtype/device 호환성,
+        # 더 넓은 broadcasting, 연산별 타입 제약은 M2의 shape/dtype inference에서
+        # 별도 규칙으로 확장한다.
         result_shape = _select_elementwise_shape(lhs.shape, rhs.shape)
 
         node = self._append_node(
