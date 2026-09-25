@@ -155,6 +155,24 @@ graph.save_image("assets/graph-recording.png")
 It is for graph capture and debugging; numeric execution comes later through
 the interpreter and MLIR/native paths.
 
+## Reference Interpreter
+
+Use `evaluate` to run the captured graph directly in Python:
+
+```python
+from tiny_tensor_compiler import evaluate, trace
+
+graph, output = trace(lambda x: (x + 1).relu(), {"x": (3,)})
+result = evaluate(graph, output, {"x": [-2.0, 0.5, 3.0]})
+
+print(result)
+# [0.0, 1.5, 4.0]
+```
+
+This interpreter is the reference path. It is not the final compiler backend;
+it gives a simple expected result to compare against later MLIR/native
+execution.
+
 ## Development
 
 ```bash
