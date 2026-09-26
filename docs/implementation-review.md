@@ -159,3 +159,12 @@ PRD 4장은 graph break 재현과 외부 프레임워크 그래프 가져오기�
   - TorchDynamo는 바이트코드를 분석해 graph break 지점을 찾음. 이 프로젝트는 바이트코드 분석 없이 "op 단위 지원 여부"로만 끊는 축소판
 - 설명 시 주의: Dynamo의 guard·바이트코드 재작성까지 구현했다고 주장하지 않음
 - 선행 조건: 6-1 이후 권장 (Torch 레이어를 받아야 "미지원 레이어"라는 끊을 대상이 자연스럽게 생김)
+
+### 6-3. linalg 비교 실험 (progressive lowering 체험)
+
+- 목표: 직접 생성한 반복문과 MLIR 기존 pass가 만든 반복문 비교
+- 방법
+  - 같은 matmul을 `linalg.matmul` 한 줄로 작성
+  - `mlir-opt --convert-linalg-to-loops` 결과를 우리 emitter 출력과 나란히 비교
+- 선행 조건: M4에서 직접 만든 matmul 로어링 완료
+- StableHLO는 쓰지 않음: 설치된 `mlir-opt`에 없고, 파이프라인상 우리 Graph IR과 같은 층
