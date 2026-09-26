@@ -1,5 +1,7 @@
 # 다음 작업 메모: Linear에 가까워지기
 
+- 상태: 보류 — M2~M7 진행 후 재개, `docs/implementation-review.md` 6-1 참고
+
 ## 현재 상태
 
 - `matmul` graph capture/typecheck/interpreter 구현 완료

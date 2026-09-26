@@ -131,3 +131,31 @@ ML 엔지니어 → AI 컴파일 엔지니어 전직용 토이 프로젝트로 *
 - **실패 기록을 그대로 남기기:** 10장 리스크 대응처럼, 실제로 겪은 MLIR 버전 충돌이나 통합 장애를 README/보고서에 그대로 남기면 오히려 "실전에서 컴파일러 디버깅을 해봤다"는 증거가 된다.
 - **면접 대비 질문 셀프 체크:** "왜 자체 MLIR dialect를 안 만들었나", "fusion 조건을 어떻게 안전하다고 판단했나", "LLVM이 이미 하는 최적화와 네가 한 최적화를 어떻게 구분했나" 세 개는 반드시 한 문단씩 스스로 답할 수 있게 준비해두는 게 좋다. 문서에 이미 근거가 다 있으니 정리만 하면 된다.
 
+
+## 6. MVP 이후 확장: PyTorch 프런트엔드 연결 (일정 밖)
+
+PRD 4장은 graph break 재현과 외부 프레임워크 그래프 가져오기를 MVP에서 뺐다. 아래 항목은 **M4(네이티브 실행) 이후, 되도록 M7 완료 후에** 착수한다. 모두 파이프라인 맨 앞단인 "프런트엔드(계산 기록)" 쪽 확장이라, 뒷단(MLIR 로어링·최적화·벤치마크)이 먼저 완성돼야 확장 효과를 끝까지 확인할 수 있다.
+
+### 6-1. Torch Linear 레이어 맞춤 (`transpose` + `nn.Linear` 적용)
+
+- 목표: raw `nn.Linear`의 `weight: (out, in)`을 그대로 받아 `relu(x @ w.T + b)` 계산
+- 작업 순서
+  - 2D `transpose` op 추가 (graph 노드, shape 추론, interpreter) — 세부 계획은 `docs/memo/2026-09-26/04-next-steps-linear-transpose.md`
+  - MLIR emitter에 transpose 추가: 새 반복문을 만들지 않고 matmul의 인덱스 `w[k][n]`를 `w[n][k]`로 바꿔 읽는 방식도 검토 (layout을 인덱싱으로 흡수)
+  - `nn.Linear` 객체의 `weight`/`bias`를 꺼내 자체 그래프의 입력 또는 상수로 연결하는 얇은 어댑터
+- 실제 컴파일러 대응
+  - Torch-MLIR/Inductor도 `aten.linear`를 `transpose + matmul + add`로 분해(decomposition)하거나 weight를 미리 전치해 둠
+- 하지 않을 일: 일반 rank transpose, permute, stride/contiguous 모델링, 임의 `nn.Module` tracing
+
+### 6-2. Graph break (지원 안 되는 연산에서 그래프 끊기)
+
+- 목표: 지원하지 않는 연산을 만나면 에러 대신 **그래프를 끊고 그 부분만 eager(파이썬/PyTorch)로 실행**하는 동작 체험
+- 최소 형태
+  - 지원 op 구간 → 컴파일된 서브그래프
+  - 미지원 op(예: softmax, Python `if`) → eager fallback
+  - 다시 지원 op 구간 → 새 서브그래프
+  - 서브그래프 사이 값 전달을 실행 계획으로 연결
+- 실제 컴파일러 대응
+  - TorchDynamo는 바이트코드를 분석해 graph break 지점을 찾음. 이 프로젝트는 바이트코드 분석 없이 "op 단위 지원 여부"로만 끊는 축소판
+- 설명 시 주의: Dynamo의 guard·바이트코드 재작성까지 구현했다고 주장하지 않음
+- 선행 조건: 6-1 이후 권장 (Torch 레이어를 받아야 "미지원 레이어"라는 끊을 대상이 자연스럽게 생김)
