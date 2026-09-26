@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from numbers import Real
 
-from tiny_tensor_compiler.graph import Node, NodeGraph, Tensor
+from tiny_tensor_compiler.graph import Node, NodeGraph, Shape, Tensor
 
 type Value = Real | list[Value]
 
@@ -17,6 +17,7 @@ type Value = Real | list[Value]
 def evaluate(graph: NodeGraph, output: Tensor, inputs: dict[str, Value]) -> Value:
     """NodeGraph를 순서대로 평가하고 output Tensor의 값을 반환한다."""
 
+    _check_inputs(graph, inputs)
     values: dict[int, Value] = {}
     for node in graph.nodes:
         if node.op == "input":
@@ -37,6 +38,39 @@ def evaluate(graph: NodeGraph, output: Tensor, inputs: dict[str, Value]) -> Valu
             raise NotImplementedError(f"Unsupported op: {node.op}")
 
     return values[output.node.id]
+
+
+def _check_inputs(graph: NodeGraph, inputs: dict[str, Value]) -> None:
+    """실제 입력값이 선언한 shape와 같은지 확인한다. (Dynamo guard의 축소판)"""
+
+    # dtype은 아직 확인하지 않는다. Python 숫자는 f32/i32 구분이 없다.
+    for node in graph.nodes:
+        # 외부에서 값이 들어오는 input 노드만 확인 (constant/add 등은 건너뜀)
+        if node.op != "input":
+            continue
+        name = node.attrs["name"]
+        if name not in inputs:
+            raise KeyError(f"missing input value: {name!r}")
+        # inputs[name]은 실제 값. 값에서 shape를 구해 trace 때 선언한 node.shape와 비교
+        actual = _value_shape(name, inputs[name])
+        if actual != node.shape:
+            raise ValueError(f"input {name!r} shape mismatch: expected {node.shape}, got {actual}")
+
+
+def _value_shape(name: str, value: Value) -> Shape:
+    """중첩 list의 shape를 구한다. 숫자는 `()`."""
+
+    # 숫자에 도달하면 더 들어갈 차원이 없음
+    if not isinstance(value, list):
+        return ()
+    # 각 원소의 shape를 재귀로 구해 set에 모음. 예: [[1, 2], [3, 4]] -> {(2,)}
+    item_shapes = {_value_shape(name, item) for item in value}
+    # set에 2개 이상이면 원소끼리 shape가 다름. 예: [[1, 2], [3]] -> {(2,), (1,)}
+    if len(item_shapes) > 1:
+        raise ValueError(f"input {name!r} is ragged: inner shapes {sorted(item_shapes)}")
+    # 현재 차원 길이 + 원소 shape. 예: 2 + (2,) -> (2, 2)
+    inner = item_shapes.pop() if item_shapes else ()
+    return (len(value), *inner)
 
 
 def _input_values(node: Node, values: dict[int, Value]) -> tuple[Value, ...]:

@@ -86,3 +86,42 @@ def test_evaluate_requires_input_values_by_name() -> None:
 
     with pytest.raises(KeyError, match="x"):
         evaluate(graph, output, {})
+
+
+# 입력 shape 검사 테스트
+# 실패하면 `_check_inputs`, `_value_shape`를 확인.
+# 제외: dtype 검사, 검사 실패 시 재컴파일
+
+
+def test_evaluate_rejects_input_shorter_than_declared_shape() -> None:
+    # 목적: (3,)으로 선언했는데 길이 2 값이 들어오면 거절하는지
+    graph, output = trace(lambda x: (x + 1).relu(), {"x": (3,)})
+
+    with pytest.raises(ValueError, match=r"input 'x' shape mismatch: expected \(3,\), got \(2,\)"):
+        evaluate(graph, output, {"x": [1.0, 2.0]})
+
+
+def test_evaluate_rejects_input_with_wrong_rank() -> None:
+    # 목적: 1D로 선언했는데 2D 값이 들어오면 거절하는지
+    graph, output = trace(lambda x: (x + 1).relu(), {"x": (3,)})
+
+    with pytest.raises(
+        ValueError, match=r"input 'x' shape mismatch: expected \(3,\), got \(3, 1\)"
+    ):
+        evaluate(graph, output, {"x": [[1.0], [2.0], [3.0]]})
+
+
+def test_evaluate_rejects_ragged_nested_list_input() -> None:
+    # 목적: 행 길이가 다른 list처럼 shape를 정할 수 없는 값을 거절하는지
+    graph, output = trace(lambda x: x.relu(), {"x": (2, 2)})
+
+    with pytest.raises(ValueError, match="input 'x' is ragged"):
+        evaluate(graph, output, {"x": [[1.0, 2.0], [3.0]]})
+
+
+def test_evaluate_reports_missing_input_name() -> None:
+    # 목적: 입력 값이 빠졌을 때 어떤 이름이 빠졌는지 알려 주는지
+    graph, output = trace(lambda x, w: x @ w, {"x": (1, 1), "w": (1, 1)})
+
+    with pytest.raises(KeyError, match="missing input value: 'w'"):
+        evaluate(graph, output, {"x": [[1.0]]})
