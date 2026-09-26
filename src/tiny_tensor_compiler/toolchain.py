@@ -78,13 +78,15 @@ def lower_mlir_to_llvm_ir(mlir_text: str, toolchain: Toolchain | None = None) ->
     tools = toolchain or Toolchain.from_path()
 
     # 1단계: MLIR 안의 고수준 dialect를 LLVM에 더 가까운 dialect로 변환한다.
-    # 여기서는 scf/arith/func/cf 같은 기본 dialect를 LLVM dialect 쪽으로 낮춘다.
+    # 여기서는 scf/arith/memref/func/cf 같은 기본 dialect를 LLVM dialect 쪽으로 낮춘다.
     optimized = _run_text_pipeline(
         [
             tools.mlir_opt,
             "--convert-scf-to-cf",
             "--convert-arith-to-llvm",
-            "--convert-func-to-llvm",
+            "--finalize-memref-to-llvm",
+            # memref 인자를 descriptor 구조체 대신 포인터 하나로 받는다. ctypes 호출이 단순해짐
+            "--convert-func-to-llvm=use-bare-ptr-memref-call-conv=1",
             "--convert-cf-to-llvm",
             "--reconcile-unrealized-casts",
         ],
