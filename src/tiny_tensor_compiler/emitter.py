@@ -4,8 +4,8 @@
 
 Tensor API -> Node graph -> shape/type inference -> MLIR text -> LLVM/native
 
-지금은 M3의 첫 발판으로 원소별 f32 그래프만 지원한다. 중간 버퍼를 만들지 않고
-출력의 각 원소를 계산하는 반복문 안에서 graph 노드를 SSA 값으로 바로 계산한다.
+지금은 원소별 f32 그래프와 matmul 단독 그래프만 지원한다. 중간 버퍼를 만들지
+않고 출력의 각 원소를 계산하는 반복문 안에서 graph 노드를 SSA 값으로 바로 계산한다.
 
 엔트리 포인트는 `emit_mlir(graph, output)`이다. 사용 흐름은 다음과 같다.
 
@@ -27,8 +27,8 @@ from tiny_tensor_compiler.graph import Node, NodeGraph, Shape, Tensor
 def emit_mlir(graph: NodeGraph, output: Tensor, function_name: str = "main") -> str:
     """지원되는 Graph IR을 verifier가 읽을 수 있는 MLIR 텍스트로 만든다.
 
-    ponytail: 지금은 f32 원소별 그래프만 지원한다. matmul과 중간 버퍼는 M4에서
-    실제 필요가 생길 때 추가한다.
+    ponytail: 지금은 f32 원소별 그래프와 matmul 단독 그래프만 지원한다. matmul 뒤의
+    add/relu는 중간 버퍼 설계가 필요해질 때 추가한다.
     """
 
     # 1단계: 이 emitter가 실제로 정확하게 낮출 수 있는 범위인지 먼저 확인한다.
@@ -40,6 +40,10 @@ def emit_mlir(graph: NodeGraph, output: Tensor, function_name: str = "main") -> 
         raise NotImplementedError("MLIR emitter currently supports f32 outputs only.")
     if output.shape == ():
         raise NotImplementedError("MLIR emitter currently supports tensor outputs only.")
+
+    if output.node.op == "matmul":
+        return _emit_matmul_mlir(graph, output, function_name)
+
     _require_elementwise_shapes(graph, output.shape)
 
     # 2단계: MLIR 함수의 바깥 모양을 준비한다.
@@ -89,6 +93,56 @@ def emit_mlir(graph: NodeGraph, output: Tensor, function_name: str = "main") -> 
 
 def _format_input_args(inputs: list[Node]) -> list[str]:
     return [f"%{node.attrs['name']}: {_memref_type(node.shape)}" for node in inputs]
+
+
+def _emit_matmul_mlir(graph: NodeGraph, output: Tensor, function_name: str) -> str:
+    """2D matmul 하나를 m/n/k 3중 loop MLIR로 낮춘다."""
+
+    lhs, rhs = output.node.inputs
+    if lhs.op != "input" or rhs.op != "input":
+        raise NotImplementedError("MLIR matmul lowering currently supports input @ input only.")
+    if len(lhs.shape) != 2 or len(rhs.shape) != 2 or len(output.shape) != 2:
+        raise NotImplementedError("MLIR matmul lowering currently supports 2D matmul only.")
+
+    m, k = lhs.shape
+    rhs_k, n = rhs.shape
+    if rhs_k != k or output.shape != (m, n):
+        raise ValueError("MatMul node metadata is inconsistent with its inputs.")
+
+    inputs = [node for node in graph.nodes if node.op == "input"]
+    signature = ", ".join([*_format_input_args(inputs), f"%out: {_memref_type(output.shape)}"])
+    constants = _index_constants((*output.shape, k))
+    lhs_name = lhs.attrs["name"]
+    rhs_name = rhs.attrs["name"]
+    lhs_type = _memref_type(lhs.shape)
+    rhs_type = _memref_type(rhs.shape)
+    out_type = _memref_type(output.shape)
+
+    # MatMul은 output 원소 하나를 만들기 위해 K개의 product를 더하는 reduction이다.
+    # scf.for의 iter_args는 "loop가 돌 때마다 acc 값을 다음 반복으로 넘긴다"는 뜻이다.
+    lines = [
+        "module {",
+        f"  func.func @{function_name}({signature}) " + "{",
+        *constants,
+        "    %zero = arith.constant 0.0 : f32",
+        f"    scf.for %m = %c0 to %c{m} step %c1 " + "{",
+        f"      scf.for %n = %c0 to %c{n} step %c1 " + "{",
+        f"        %sum = scf.for %k = %c0 to %c{k} step %c1 iter_args(%acc = %zero) -> (f32) "
+        + "{",
+        f"          %lhs = memref.load %{lhs_name}[%m, %k] : {lhs_type}",
+        f"          %rhs = memref.load %{rhs_name}[%k, %n] : {rhs_type}",
+        "          %product = arith.mulf %lhs, %rhs : f32",
+        "          %next = arith.addf %acc, %product : f32",
+        "          scf.yield %next : f32",
+        "        }",
+        f"        memref.store %sum, %out[%m, %n] : {out_type}",
+        "      }",
+        "    }",
+        "    return",
+        "  }",
+        "}",
+    ]
+    return "\n".join(lines) + "\n"
 
 
 def _require_elementwise_shapes(graph: NodeGraph, output_shape: Shape) -> None:

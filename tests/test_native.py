@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from tiny_tensor_compiler import emit_mlir, trace
 from tiny_tensor_compiler.native import build_shared_library_from_llvm_ir, shared_library_suffix
 from tiny_tensor_compiler.toolchain import Toolchain, lower_mlir_to_llvm_ir, verify_mlir_text
 
@@ -65,3 +66,48 @@ def test_hand_written_add_one_mlir_runs_natively(tmp_path: Path) -> None:
     library.add_one(x, out)
 
     assert list(out) == [-1.0, 1.5, 4.0]
+
+
+def test_emitted_matmul_mlir_runs_natively(tmp_path: Path) -> None:
+    # 목적: emitter가 만든 matmul reduction loop가 native 실행에서도 올바른 값을 내는지 확인한다.
+    # 실패하면 `emit_mlir`의 matmul 인덱싱, scf.for iter_args, 또는 ctypes 호출 규약을 확인한다.
+    # 제외: bias add, relu, 중간 버퍼. 이 테스트는 matmul 단독 lowering의 수치 의미만 검증한다.
+    toolchain = _test_toolchain()
+    graph, output = trace(lambda x, w: x @ w, {"x": (2, 3), "w": (3, 2)})
+    mlir_text = emit_mlir(graph, output, function_name="matmul")
+
+    verify_mlir_text(mlir_text, toolchain)
+    llvm_ir = lower_mlir_to_llvm_ir(mlir_text, toolchain)
+    library_path = build_shared_library_from_llvm_ir(llvm_ir, tmp_path, module_name="matmul", toolchain=toolchain)
+
+    library = ctypes.CDLL(str(library_path))
+    library.matmul.argtypes = [ctypes.POINTER(ctypes.c_float)] * 3
+    library.matmul.restype = None
+
+    x = (ctypes.c_float * 6)(1.0, 2.0, 3.0, 4.0, 5.0, 6.0)
+    w = (ctypes.c_float * 6)(7.0, 8.0, 9.0, 10.0, 11.0, 12.0)
+    out = (ctypes.c_float * 4)()
+    library.matmul(x, w, out)
+
+    assert list(out) == [58.0, 64.0, 139.0, 154.0]
+
+
+def _test_toolchain() -> Toolchain:
+    return Toolchain(
+        mlir_opt=_resolve_tool("mlir-opt"),
+        mlir_translate=_resolve_tool("mlir-translate"),
+        llc=_resolve_tool("llc"),
+        clang=_resolve_tool("clang"),
+    )
+
+
+def _resolve_tool(name: str) -> str:
+    tool = shutil.which(name)
+    if tool is not None:
+        return tool
+
+    homebrew_tool = Path("/opt/homebrew/opt/llvm/bin") / name
+    if homebrew_tool.exists():
+        return str(homebrew_tool)
+
+    pytest.skip(f"required CLI tool not found: {name}")
