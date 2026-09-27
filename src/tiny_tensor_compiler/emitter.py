@@ -1,0 +1,187 @@
+"""NodeGraph를 MLIR 텍스트로 낮추는 가장 작은 emitter.
+
+큰 그림에서 이 파일은 다음 단계에 해당한다.
+
+Tensor API -> Node graph -> shape/type inference -> MLIR text -> LLVM/native
+
+지금은 M3의 첫 발판으로 원소별 f32 그래프만 지원한다. 중간 버퍼를 만들지 않고
+출력의 각 원소를 계산하는 반복문 안에서 graph 노드를 SSA 값으로 바로 계산한다.
+
+엔트리 포인트는 `emit_mlir(graph, output)`이다. 사용 흐름은 다음과 같다.
+
+1. `trace(...)`가 만든 `NodeGraph`와 최종 `output Tensor`를 받는다.
+2. 지원 범위인지 먼저 확인한다. 지금은 output과 같은 shape의 f32 입력만 받는다.
+3. MLIR 함수 시그니처를 만든다. 입력 텐서는 memref 인자, 결과는 `%out` memref다.
+4. output shape 전체를 도는 `scf.for` 반복문을 만든다.
+5. 반복문 안에서 graph node를 순서대로 MLIR 연산으로 바꾼다.
+6. 최종 output node의 SSA 값을 `%out[...]`에 저장한다.
+"""
+
+from __future__ import annotations
+
+from numbers import Real
+
+from tiny_tensor_compiler.graph import Node, NodeGraph, Shape, Tensor
+
+
+def emit_mlir(graph: NodeGraph, output: Tensor, function_name: str = "main") -> str:
+    """지원되는 Graph IR을 verifier가 읽을 수 있는 MLIR 텍스트로 만든다.
+
+    ponytail: 지금은 f32 원소별 그래프만 지원한다. matmul과 중간 버퍼는 M4에서
+    실제 필요가 생길 때 추가한다.
+    """
+
+    # 1단계: 이 emitter가 실제로 정확하게 낮출 수 있는 범위인지 먼저 확인한다.
+    # graph capture 단계는 bias broadcasting도 허용하지만, 이 파일은 아직 같은
+    # index를 모든 input에 그대로 쓰는 원소별 lowering만 구현한다.
+    if output.graph is not graph:
+        raise ValueError("Output tensor must belong to the graph being emitted.")
+    if output.dtype != "f32":
+        raise NotImplementedError("MLIR emitter currently supports f32 outputs only.")
+    if output.shape == ():
+        raise NotImplementedError("MLIR emitter currently supports tensor outputs only.")
+    _require_elementwise_shapes(graph, output.shape)
+
+    # 2단계: MLIR 함수의 바깥 모양을 준비한다.
+    #
+    # 예: x: (3,)인 그래프를 `function_name="relu_add"`로 낮추면 시그니처는
+    #   func.func @relu_add(%x: memref<3xf32>, %out: memref<3xf32>)
+    # 가 된다. return 값 대신 out buffer를 인자로 받는 방식은 나중에 ctypes로
+    # bare pointer를 넘기기 쉽다.
+    inputs = [node for node in graph.nodes if node.op == "input"]
+    signature = ", ".join([*_format_input_args(inputs), f"%out: {_memref_type(output.shape)}"])
+    index_constants = _index_constants(output.shape)
+    loop_vars = tuple(f"%i{axis}" for axis in range(len(output.shape)))
+
+    # 3단계: output tensor의 모든 원소를 순회하는 loop 껍데기를 만든다.
+    # shape=(2, 3)이면 i0, i1 두 개의 중첩 scf.for가 생긴다.
+    lines = [
+        "module {",
+        f"  func.func @{function_name}({signature}) " + "{",
+        *index_constants,
+    ]
+    _emit_loops(lines, output.shape, loop_vars)
+
+    # 4단계: loop body 안에서 graph node를 순서대로 MLIR SSA 값으로 바꾼다.
+    #
+    # `values`는 "Node id -> 그 node를 계산한 MLIR SSA 이름" 표다.
+    # 예를 들어 `%2 = add %0, %1` graph node를 낮추면, values[2]에 `%v2` 같은
+    # MLIR 이름을 저장한다. 다음 relu node는 이 이름을 꺼내서 입력으로 쓴다.
+    # 각 output 원소마다 graph를 순서대로 평가한다. Python interpreter와 같은
+    # topological 순서를 쓰기 때문에 별도 scheduling 단계가 필요 없다.
+    indent = "    " + "  " * len(output.shape)
+    values: dict[int, str] = {}
+    counter = 0
+    for node in graph.nodes:
+        value, counter = _emit_node(lines, indent, node, loop_vars, values, counter)
+        values[node.id] = value
+
+    # 5단계: 사용자가 요청한 최종 output node의 값을 output buffer에 쓴다.
+    # 이 한 줄 때문에 Python 쪽에서는 나중에 `%out`에 대응하는 ctypes 배열을
+    # 넘기고, native 함수가 그 배열을 채우는 형태가 된다.
+    lines.append(
+        f"{indent}memref.store {values[output.node.id]}, %out[{', '.join(loop_vars)}] : {_memref_type(output.shape)}"
+    )
+    _close_loops(lines, output.shape)
+    lines.extend(["    return", "  }", "}"])
+    return "\n".join(lines) + "\n"
+
+
+def _format_input_args(inputs: list[Node]) -> list[str]:
+    return [f"%{node.attrs['name']}: {_memref_type(node.shape)}" for node in inputs]
+
+
+def _require_elementwise_shapes(graph: NodeGraph, output_shape: Shape) -> None:
+    # 첫 emitter는 output loop index를 모든 텐서 input에 그대로 쓴다. 따라서
+    # input shape가 output shape와 다르면 bias broadcasting용 인덱싱 규칙이
+    # 필요하다. 지금은 잘못된 MLIR을 만들지 않고 여기서 멈춘다.
+    for node in graph.nodes:
+        if node.op == "input" and node.shape != output_shape:
+            raise NotImplementedError(
+                "MLIR emitter currently supports input tensors with the same shape as the output only."
+            )
+
+
+def _memref_type(shape: Shape) -> str:
+    dims = "x".join(str(dim) for dim in shape)
+    return f"memref<{dims}xf32>"
+
+
+def _index_constants(shape: Shape) -> list[str]:
+    # scf.for에 필요한 index 상수만 한 번 만든다. 같은 extent는 재사용한다.
+    constants = ["    %c0 = arith.constant 0 : index", "    %c1 = arith.constant 1 : index"]
+    for dim in dict.fromkeys(shape):
+        if dim not in (0, 1):
+            constants.append(f"    %c{dim} = arith.constant {dim} : index")
+    return constants
+
+
+def _emit_loops(lines: list[str], shape: Shape, loop_vars: tuple[str, ...]) -> None:
+    for depth, (dim, loop_var) in enumerate(zip(shape, loop_vars, strict=True)):
+        indent = "    " + "  " * depth
+        lines.append(f"{indent}scf.for {loop_var} = %c0 to %c{dim} step %c1 " + "{")
+
+
+def _close_loops(lines: list[str], shape: Shape) -> None:
+    for depth in reversed(range(len(shape))):
+        indent = "    " + "  " * depth
+        lines.append(f"{indent}}}")
+
+
+def _emit_node(
+    lines: list[str],
+    indent: str,
+    node: Node,
+    loop_vars: tuple[str, ...],
+    values: dict[int, str],
+    counter: int,
+) -> tuple[str, int]:
+    """Node 하나를 loop body 안의 MLIR SSA 계산으로 바꾼다.
+
+    이 함수가 실제 lowering의 핵심이다. Graph IR의 `input`, `constant`, `add`,
+    `relu`가 각각 어떤 MLIR 한두 줄이 되는지 여기서 결정한다.
+    """
+
+    if node.op == "input":
+        result = f"%v{counter}"
+        # input node는 외부 memref에서 현재 loop index의 원소를 읽는다.
+        # 예: graph의 x 노드 -> `%v0 = memref.load %x[%i0] : memref<3xf32>`
+        lines.append(
+            f"{indent}{result} = memref.load %{node.attrs['name']}[{', '.join(loop_vars)}] : {_memref_type(node.shape)}"
+        )
+
+        return result, counter + 1
+
+    if node.op == "constant":
+        # scalar constant는 매 output 원소마다 같은 f32 SSA 값으로 만든다.
+        # 지금 `x + 1`에서 1은 tensor buffer가 아니라 `arith.constant 1.0`이다.
+        return _emit_constant(lines, indent, node.attrs["value"], counter)
+
+    if node.op == "add":
+        lhs, rhs = (values[input_node.id] for input_node in node.inputs)
+        result = f"%v{counter}"
+        # add node는 앞에서 계산해 둔 두 SSA 값을 더한다.
+        # dtype을 f32로 제한했기 때문에 여기서는 `arith.addf`만 쓴다.
+        lines.append(f"{indent}{result} = arith.addf {lhs}, {rhs} : f32")
+
+        return result, counter + 1
+
+    if node.op == "relu":
+        value = values[node.inputs[0].id]
+        zero, counter = _emit_constant(lines, indent, 0.0, counter)
+        predicate = f"%v{counter}"
+        result = f"%v{counter + 1}"
+        # ReLU는 max(x, 0)이다. arith.maximumf 대신 cmp+select를 쓰면 의미가
+        # 눈에 잘 보이고, 뒤에서 LLVM으로 낮추는 기본 pass도 안정적으로 처리한다.
+        lines.append(f"{indent}{predicate} = arith.cmpf olt, {value}, {zero} : f32")
+        lines.append(f"{indent}{result} = arith.select {predicate}, {zero}, {value} : f32")
+        return result, counter + 2
+
+    raise NotImplementedError(f"MLIR emitter does not support op: {node.op}")
+
+
+def _emit_constant(lines: list[str], indent: str, value: Real, counter: int) -> tuple[str, int]:
+    result = f"%v{counter}"
+    literal = f"{float(value):.1f}"
+    lines.append(f"{indent}{result} = arith.constant {literal} : f32")
+    return result, counter + 1
