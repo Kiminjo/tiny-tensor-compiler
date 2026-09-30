@@ -59,6 +59,43 @@ def test_emit_mlir_lowers_matmul_graph_to_reduction_loop_mlir() -> None:
     verify_mlir_text(mlir_text, _test_toolchain())
 
 
+def test_emit_mlir_recognizes_matmul_plus_1d_bias_as_buffer_pipeline() -> None:
+    # 목적: output node가 add여도 matmul 결과를 중간 버퍼에 저장하는 lowering 경로로 들어가는지 확인한다.
+    # 실패하면 production 쪽 `emit_mlir`의 matmul+bias 패턴 탐지를 확인한다.
+    # 제외: relu, 여러 중간 버퍼, 일반 DAG scheduling. 이번 테스트는 첫 buffer pipeline만 검증한다.
+    graph, output = trace(lambda x, w, b: x @ w + b, {"x": (2, 3), "w": (3, 2), "b": (2,)})
+
+    mlir_text = emit_mlir(graph, output, function_name="linear")
+
+    assert (
+        "func.func @linear(%x: memref<2x3xf32>, %w: memref<3x2xf32>, "
+        "%b: memref<2xf32>, %out: memref<2x2xf32>)"
+    ) in mlir_text
+    assert "%temp0 = memref.alloc() : memref<2x2xf32>" in mlir_text
+    assert "memref.store %sum, %temp0[%m, %n] : memref<2x2xf32>" in mlir_text
+    assert "%matmul_value = memref.load %temp0[%m, %n] : memref<2x2xf32>" in mlir_text
+    assert "%bias_value = memref.load %b[%n] : memref<2xf32>" in mlir_text
+    assert "%biased = arith.addf %matmul_value, %bias_value : f32" in mlir_text
+    assert "memref.store %biased, %out[%m, %n] : memref<2x2xf32>" in mlir_text
+    assert "memref.dealloc %temp0 : memref<2x2xf32>" in mlir_text
+
+    verify_mlir_text(mlir_text, _test_toolchain())
+
+
+def test_emit_mlir_recognizes_1d_bias_plus_matmul_as_buffer_pipeline() -> None:
+    # 목적: add의 교환법칙 때문에 bias가 왼쪽에 있어도 같은 lowering을 쓰는지 확인한다.
+    # 실패하면 production 쪽 `_find_matmul_bias_add`의 양방향 패턴 탐지를 확인한다.
+    graph, output = trace(lambda x, w, b: b + x @ w, {"x": (2, 3), "w": (3, 2), "b": (2,)})
+
+    mlir_text = emit_mlir(graph, output, function_name="linear_bias_left")
+
+    assert "%temp0 = memref.alloc() : memref<2x2xf32>" in mlir_text
+    assert "%bias_value = memref.load %b[%n] : memref<2xf32>" in mlir_text
+    assert "%biased = arith.addf %matmul_value, %bias_value : f32" in mlir_text
+
+    verify_mlir_text(mlir_text, _test_toolchain())
+
+
 def _test_toolchain() -> Toolchain:
     """테스트에서는 Homebrew 기본 위치까지 보되, production resolver는 단순하게 둔다."""
 

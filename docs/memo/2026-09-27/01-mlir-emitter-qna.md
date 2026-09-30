@@ -9,13 +9,11 @@
   - 우리가 만든 `NodeGraph`와 최종 `Tensor`를 MLIR 텍스트로 낮추는 엔트리 포인트
   - 현재 지원 범위: `f32`, 같은 shape의 input/output, `input`, `constant`, `add`, `relu`
   - 아직 제외한 범위: `matmul`, bias broadcasting, 중간 버퍼 관리, dtype별 lowering
-
 - `function_name="relu_add"`의 의미
   - MLIR 함수 이름 지정
   - 그래프 구조에서 자동으로 생긴 fused op 이름이 아님
   - `func.func @relu_add(...)`는 C의 `void relu_add(...)` 같은 함수 정의에 가까움
   - 함수 이름을 `main`, `banana` 등으로 바꿔도 내부 계산 의미는 변하지 않음
-
 - add와 relu의 표현 방식
   - add와 relu가 하나의 새로운 IR op로 합쳐진 것이 아님
   - 하나의 MLIR 함수 body 안에 여러 MLIR operation으로 순서대로 들어간 것
@@ -75,11 +73,9 @@ for i0 in range(0, 3, 1):
 - `%c0`, `%c1`, `%c3`
   - loop 제어용 `index` 타입 상수
   - `range(0, 3, 1)`의 시작값, 끝값, step에 해당
-
 - `%v1 = arith.constant 1.0 : f32`
   - 실제 텐서 계산에 쓰는 `f32` 값 상수
   - `x + 1`의 숫자 1에 해당
-
 - `x + 2`여도 `%c0`, `%c1`은 필요함
   - 덧셈 값 때문이 아니라 output 원소를 순회하는 loop 때문
 
@@ -106,15 +102,12 @@ for i0 in range(0, 3, 1):
 - `func`
   - 함수 정의
   - 예: `func.func @relu_add(...)`
-
 - `scf`
   - 구조적 제어 흐름
   - 예: `scf.for`
-
 - `memref`
   - 메모리 버퍼 읽기/쓰기
   - 예: `memref.load`, `memref.store`
-
 - `arith`
   - 산술과 비교
   - 예: `arith.constant`, `arith.addf`, `arith.cmpf`, `arith.select`
@@ -143,11 +136,10 @@ relu(x) = 0 if x < 0 else x
   - `NodeGraph`
   - `op_rules`
   - `emit_mlir`
-
 - 기존 툴체인에 맡기는 부분
   - `verify_mlir_text`: `mlir-opt --verify-diagnostics`
   - `lower_mlir_to_llvm_ir`: `mlir-opt`, `mlir-translate`
   - `build_shared_library_from_llvm_ir`: `llc`, `clang`
-
 - 다음 우선순위
   - `relu(x + 1)` 하나로 `Graph IR -> MLIR -> LLVM IR -> native ctypes 호출`까지 단일 예제로 관통하기
+

@@ -1,0 +1,5 @@
+%0 = input name=x shape=(2, 3) dtype=f32 device=cpu
+%1 = input name=w shape=(3, 2) dtype=f32 device=cpu
+%2 = input name=b shape=(2,) dtype=f32 device=cpu
+%3 = matmul %0, %1 shape=(2, 2) dtype=f32 device=cpu
+%4 = add %3, %2 shape=(2, 2) dtype=f32 device=cpu

@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from tiny_tensor_compiler import emit_mlir, trace
+from tiny_tensor_compiler import emit_mlir, evaluate, trace
 from tiny_tensor_compiler.native import build_shared_library_from_llvm_ir, shared_library_suffix
 from tiny_tensor_compiler.toolchain import Toolchain, lower_mlir_to_llvm_ir, verify_mlir_text
 
@@ -90,6 +90,36 @@ def test_emitted_matmul_mlir_runs_natively(tmp_path: Path) -> None:
     library.matmul(x, w, out)
 
     assert list(out) == [58.0, 64.0, 139.0, 154.0]
+
+
+def test_emitted_matmul_bias_add_mlir_matches_interpreter_natively(tmp_path: Path) -> None:
+    # 목적: `x @ w + b`가 interpreter 기준값과 native 실행에서 같은지 확인한다.
+    # 실패하면 `emit_mlir`의 temp buffer 저장/로드, bias `%n` 인덱싱, 또는 memref.dealloc 위치를 확인한다.
+    # 제외: relu, 다층 MLP, transpose. 이번 테스트는 buffer 기반 bias add의 수치 의미만 검증한다.
+    toolchain = _test_toolchain()
+    graph, output = trace(lambda x, w, b: x @ w + b, {"x": (2, 3), "w": (3, 2), "b": (2,)})
+    mlir_text = emit_mlir(graph, output, function_name="linear")
+
+    verify_mlir_text(mlir_text, toolchain)
+    llvm_ir = lower_mlir_to_llvm_ir(mlir_text, toolchain)
+    library_path = build_shared_library_from_llvm_ir(llvm_ir, tmp_path, module_name="linear", toolchain=toolchain)
+
+    library = ctypes.CDLL(str(library_path))
+    library.linear.argtypes = [ctypes.POINTER(ctypes.c_float)] * 4
+    library.linear.restype = None
+
+    x_values = [[1.0, -2.0, 3.0], [-1.0, 0.0, 2.0]]
+    w_values = [[2.0, -1.0], [0.5, 4.0], [-3.0, 2.0]]
+    b_values = [10.0, -1.0]
+    expected = evaluate(graph, output, {"x": x_values, "w": w_values, "b": b_values})
+
+    x = (ctypes.c_float * 6)(1.0, -2.0, 3.0, -1.0, 0.0, 2.0)
+    w = (ctypes.c_float * 6)(2.0, -1.0, 0.5, 4.0, -3.0, 2.0)
+    b = (ctypes.c_float * 2)(10.0, -1.0)
+    out = (ctypes.c_float * 4)()
+    library.linear(x, w, b, out)
+
+    assert list(out) == [item for row in expected for item in row]
 
 
 def _test_toolchain() -> Toolchain:

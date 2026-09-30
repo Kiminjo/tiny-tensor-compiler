@@ -41,6 +41,11 @@ def emit_mlir(graph: NodeGraph, output: Tensor, function_name: str = "main") -> 
     if output.shape == ():
         raise NotImplementedError("MLIR emitter currently supports tensor outputs only.")
 
+    matmul_bias_add = _find_matmul_bias_add(output.node)
+    if matmul_bias_add is not None:
+        matmul_node, bias_node = matmul_bias_add
+        return _emit_matmul_bias_add_mlir(graph, output, matmul_node, bias_node, function_name)
+
     if output.node.op == "matmul":
         return _emit_matmul_mlir(graph, output, function_name)
 
@@ -143,6 +148,101 @@ def _emit_matmul_mlir(graph: NodeGraph, output: Tensor, function_name: str) -> s
         "}",
     ]
     return "\n".join(lines) + "\n"
+
+
+def _emit_matmul_bias_add_mlir(
+    graph: NodeGraph,
+    output: Tensor,
+    matmul_node: Node,
+    bias_node: Node,
+    function_name: str,
+) -> str:
+    """`x @ w + b`를 `matmul -> temp0 -> add -> out` 두 단계로 낮춘다."""
+
+    lhs, rhs = matmul_node.inputs
+    if lhs.op != "input" or rhs.op != "input":
+        raise NotImplementedError("MLIR matmul+bias lowering currently supports input @ input only.")
+    if len(lhs.shape) != 2 or len(rhs.shape) != 2 or len(output.shape) != 2:
+        raise NotImplementedError("MLIR matmul+bias lowering currently supports 2D matmul outputs only.")
+
+    m, k = lhs.shape
+    rhs_k, n = rhs.shape
+    if rhs_k != k or matmul_node.shape != (m, n) or output.shape != (m, n):
+        raise ValueError("MatMul+bias node metadata is inconsistent with its inputs.")
+    if bias_node.shape != (n,):
+        raise NotImplementedError("MLIR matmul+bias lowering currently supports 1D bias matching the output columns.")
+
+    inputs = [node for node in graph.nodes if node.op == "input"]
+    signature = ", ".join([*_format_input_args(inputs), f"%out: {_memref_type(output.shape)}"])
+    constants = _index_constants((*output.shape, k))
+    lhs_name = lhs.attrs["name"]
+    rhs_name = rhs.attrs["name"]
+    bias_name = bias_node.attrs["name"]
+    lhs_type = _memref_type(lhs.shape)
+    rhs_type = _memref_type(rhs.shape)
+    bias_type = _memref_type(bias_node.shape)
+    out_type = _memref_type(output.shape)
+
+    # temp0는 graph node 사이 값을 넘기는 첫 번째 중간 버퍼다.
+    # 최적화 관점에서는 바로 fusion할 수 있지만, 이번 단계의 목적은
+    # "노드 결과를 메모리에 저장하고 다음 노드가 다시 읽는다"는 구조를 배우는 것이다.
+    lines = [
+        "module {",
+        f"  func.func @{function_name}({signature}) " + "{",
+        *constants,
+        f"    %temp0 = memref.alloc() : {out_type}",
+        "    %zero = arith.constant 0.0 : f32",
+        f"    scf.for %m = %c0 to %c{m} step %c1 " + "{",
+        f"      scf.for %n = %c0 to %c{n} step %c1 " + "{",
+        f"        %sum = scf.for %k = %c0 to %c{k} step %c1 iter_args(%acc = %zero) -> (f32) "
+        + "{",
+        f"          %lhs = memref.load %{lhs_name}[%m, %k] : {lhs_type}",
+        f"          %rhs = memref.load %{rhs_name}[%k, %n] : {rhs_type}",
+        "          %product = arith.mulf %lhs, %rhs : f32",
+        "          %next = arith.addf %acc, %product : f32",
+        "          scf.yield %next : f32",
+        "        }",
+        f"        memref.store %sum, %temp0[%m, %n] : {out_type}",
+        "      }",
+        "    }",
+        f"    scf.for %m = %c0 to %c{m} step %c1 " + "{",
+        f"      scf.for %n = %c0 to %c{n} step %c1 " + "{",
+        f"        %matmul_value = memref.load %temp0[%m, %n] : {out_type}",
+        f"        %bias_value = memref.load %{bias_name}[%n] : {bias_type}",
+        "        %biased = arith.addf %matmul_value, %bias_value : f32",
+        f"        memref.store %biased, %out[%m, %n] : {out_type}",
+        "      }",
+        "    }",
+        f"    memref.dealloc %temp0 : {out_type}",
+        "    return",
+        "  }",
+        "}",
+    ]
+    return "\n".join(lines) + "\n"
+
+
+def _find_matmul_bias_add(output_node: Node) -> tuple[Node, Node] | None:
+    """이번 단계에서 지원하는 `matmul + 1D bias` 패턴만 찾는다.
+
+    ELI5로 말하면, add의 두 입력 중 하나가 행렬곱 결과이고 다른 하나가
+    bias 벡터인지 확인한다. 일반 graph matching이 아니라 Linear 한 조각만
+    다루는 최소 패턴 매칭이다.
+    """
+
+    if output_node.op != "add":
+        return None
+
+    lhs, rhs = output_node.inputs
+    candidates = ((lhs, rhs), (rhs, lhs))
+    for matmul_node, bias_node in candidates:
+        if (
+            matmul_node.op == "matmul"
+            and bias_node.op == "input"
+            and len(matmul_node.shape) == 2
+            and bias_node.shape == (matmul_node.shape[1],)
+        ):
+            return matmul_node, bias_node
+    return None
 
 
 def _require_elementwise_shapes(graph: NodeGraph, output_shape: Shape) -> None:
