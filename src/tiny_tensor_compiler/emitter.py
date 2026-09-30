@@ -44,10 +44,19 @@ def emit_mlir(graph: NodeGraph, output: Tensor, function_name: str = "main") -> 
     matmul_bias_add = _find_matmul_bias_add(output.node)
     if matmul_bias_add is not None:
         matmul_node, bias_node = matmul_bias_add
-        return _emit_matmul_bias_add_mlir(graph, output, matmul_node, bias_node, function_name)
+        lhs, rhs = matmul_node.inputs
+        if lhs.op == "input" and rhs.op == "input":
+            return _emit_matmul_bias_add_mlir(graph, output, matmul_node, bias_node, function_name)
+        return _emit_buffer_pipeline_mlir(graph, output, function_name)
 
     if output.node.op == "matmul":
-        return _emit_matmul_mlir(graph, output, function_name)
+        lhs, rhs = output.node.inputs
+        if lhs.op == "input" and rhs.op == "input":
+            return _emit_matmul_mlir(graph, output, function_name)
+        return _emit_buffer_pipeline_mlir(graph, output, function_name)
+
+    if any(node.op == "matmul" for node in graph.nodes):
+        return _emit_buffer_pipeline_mlir(graph, output, function_name)
 
     _require_elementwise_shapes(graph, output.shape)
 
@@ -219,6 +228,202 @@ def _emit_matmul_bias_add_mlir(
         "}",
     ]
     return "\n".join(lines) + "\n"
+
+
+def _emit_buffer_pipeline_mlir(graph: NodeGraph, output: Tensor, function_name: str) -> str:
+    """`matmul/add/relu` DAG를 노드별 중간 버퍼 pipeline으로 낮춘다.
+
+    이 함수는 fusion 전 baseline이다. 각 tensor node를 계산할 때 결과를 바로
+    다음 SSA 값으로 넘기지 않고, output이 아닌 노드는 `%temp{id}` memref에 저장한다.
+    그래서 나중에 fusion을 구현하면 어떤 temp와 loop가 사라졌는지 비교하기 쉽다.
+    """
+
+    inputs = [node for node in graph.nodes if node.op == "input"]
+    signature = ", ".join([*_format_input_args(inputs), f"%out: {_memref_type(output.shape)}"])
+    constants = _index_constants(_all_static_dims(graph, output.shape))
+    buffers = _buffer_nodes(graph, output.node)
+
+    lines = [
+        "module {",
+        f"  func.func @{function_name}({signature}) " + "{",
+        *constants,
+    ]
+    for node in buffers:
+        lines.append(f"    {_node_buffer(node)} = memref.alloc() : {_memref_type(node.shape)}")
+
+    for node in graph.nodes:
+        if node.op in {"input", "constant"}:
+            continue
+        if node.op == "matmul":
+            _emit_pipeline_matmul(lines, node, output.node)
+        elif node.op == "add":
+            _emit_pipeline_add(lines, node, output.node)
+        elif node.op == "relu":
+            _emit_pipeline_relu(lines, node, output.node)
+        else:
+            raise NotImplementedError(f"MLIR buffer pipeline does not support op: {node.op}")
+
+    for node in reversed(buffers):
+        lines.append(f"    memref.dealloc {_node_buffer(node)} : {_memref_type(node.shape)}")
+    lines.extend(["    return", "  }", "}"])
+    return "\n".join(lines) + "\n"
+
+
+def _buffer_nodes(graph: NodeGraph, output_node: Node) -> list[Node]:
+    """output이 아닌 tensor 결과 노드만 temp buffer 대상으로 고른다."""
+
+    return [
+        node
+        for node in graph.nodes
+        if node is not output_node and node.op not in {"input", "constant"} and node.shape != ()
+    ]
+
+
+def _all_static_dims(graph: NodeGraph, output_shape: Shape) -> tuple[int, ...]:
+    """scf.for에 필요한 index 상수를 한 번에 모은다."""
+
+    dims: list[int] = []
+    for node in graph.nodes:
+        dims.extend(node.shape)
+    dims.extend(output_shape)
+    return tuple(dims)
+
+
+def _emit_pipeline_matmul(lines: list[str], node: Node, output_node: Node) -> None:
+    lhs, rhs = node.inputs
+    if len(lhs.shape) != 2 or len(rhs.shape) != 2 or len(node.shape) != 2:
+        raise NotImplementedError("MLIR buffer pipeline currently supports 2D matmul only.")
+
+    m, k = lhs.shape
+    rhs_k, n = rhs.shape
+    if rhs_k != k or node.shape != (m, n):
+        raise ValueError("MatMul node metadata is inconsistent with its inputs.")
+
+    target = _node_storage(node, output_node)
+    m_var = f"%m{node.id}"
+    n_var = f"%n{node.id}"
+    k_var = f"%k{node.id}"
+    lhs_ref = _node_storage(lhs, output_node)
+    rhs_ref = _node_storage(rhs, output_node)
+
+    lines.extend(
+        [
+            "    %zero_"
+            + str(node.id)
+            + " = arith.constant 0.0 : f32",
+            f"    scf.for {m_var} = %c0 to %c{m} step %c1 " + "{",
+            f"      scf.for {n_var} = %c0 to %c{n} step %c1 " + "{",
+            f"        %sum{node.id} = scf.for {k_var} = %c0 to %c{k} step %c1 "
+            + f"iter_args(%acc{node.id} = %zero_{node.id}) -> (f32) "
+            + "{",
+            f"          %lhs{node.id} = memref.load {lhs_ref}[{m_var}, {k_var}] : {_memref_type(lhs.shape)}",
+            f"          %rhs{node.id} = memref.load {rhs_ref}[{k_var}, {n_var}] : {_memref_type(rhs.shape)}",
+            f"          %product{node.id} = arith.mulf %lhs{node.id}, %rhs{node.id} : f32",
+            f"          %next{node.id} = arith.addf %acc{node.id}, %product{node.id} : f32",
+            f"          scf.yield %next{node.id} : f32",
+            "        }",
+            f"        memref.store %sum{node.id}, {target}[{m_var}, {n_var}] : {_memref_type(node.shape)}",
+            "      }",
+            "    }",
+        ]
+    )
+
+
+def _emit_pipeline_add(lines: list[str], node: Node, output_node: Node) -> None:
+    lhs, rhs = node.inputs
+    loop_vars = _pipeline_loop_vars(node)
+    indent = "    " + "  " * len(node.shape)
+
+    _emit_pipeline_loops(lines, node.shape, loop_vars)
+    lhs_value = _emit_pipeline_scalar_load(lines, indent, lhs, output_node, node.shape, loop_vars, f"lhs{node.id}")
+    rhs_value = _emit_pipeline_scalar_load(lines, indent, rhs, output_node, node.shape, loop_vars, f"rhs{node.id}")
+    result = f"%biased{node.id}"
+    lines.append(f"{indent}{result} = arith.addf {lhs_value}, {rhs_value} : f32")
+    lines.append(
+        f"{indent}memref.store {result}, {_node_storage(node, output_node)}[{', '.join(loop_vars)}] : "
+        f"{_memref_type(node.shape)}"
+    )
+    _close_loops(lines, node.shape)
+
+
+def _emit_pipeline_relu(lines: list[str], node: Node, output_node: Node) -> None:
+    (value_node,) = node.inputs
+    loop_vars = _pipeline_loop_vars(node)
+    indent = "    " + "  " * len(node.shape)
+
+    _emit_pipeline_loops(lines, node.shape, loop_vars)
+    value = _emit_pipeline_scalar_load(
+        lines,
+        indent,
+        value_node,
+        output_node,
+        node.shape,
+        loop_vars,
+        f"value{node.id}",
+    )
+    lines.append(f"{indent}%zero_relu{node.id} = arith.constant 0.0 : f32")
+    lines.append(f"{indent}%is_negative{node.id} = arith.cmpf olt, {value}, %zero_relu{node.id} : f32")
+    result = f"%relu{node.id}"
+    lines.append(f"{indent}{result} = arith.select %is_negative{node.id}, %zero_relu{node.id}, {value} : f32")
+    lines.append(
+        f"{indent}memref.store {result}, {_node_storage(node, output_node)}[{', '.join(loop_vars)}] : "
+        f"{_memref_type(node.shape)}"
+    )
+    _close_loops(lines, node.shape)
+
+
+def _emit_pipeline_loops(lines: list[str], shape: Shape, loop_vars: tuple[str, ...]) -> None:
+    for depth, (dim, loop_var) in enumerate(zip(shape, loop_vars, strict=True)):
+        indent = "    " + "  " * depth
+        lines.append(f"{indent}scf.for {loop_var} = %c0 to %c{dim} step %c1 " + "{")
+
+
+def _emit_pipeline_scalar_load(
+    lines: list[str],
+    indent: str,
+    node: Node,
+    output_node: Node,
+    output_shape: Shape,
+    loop_vars: tuple[str, ...],
+    name: str,
+) -> str:
+    if node.op == "constant":
+        result = f"%{name}"
+        literal = f"{float(node.attrs['value']):.1f}"
+        lines.append(f"{indent}{result} = arith.constant {literal} : f32")
+        return result
+
+    result = f"%{name}"
+    indices = _pipeline_indices(node.shape, output_shape, loop_vars)
+    lines.append(
+        f"{indent}{result} = memref.load {_node_storage(node, output_node)}[{', '.join(indices)}] : "
+        f"{_memref_type(node.shape)}"
+    )
+    return result
+
+
+def _pipeline_indices(node_shape: Shape, output_shape: Shape, loop_vars: tuple[str, ...]) -> tuple[str, ...]:
+    if node_shape == output_shape:
+        return loop_vars
+    if len(output_shape) == 2 and len(node_shape) == 1 and node_shape[0] == output_shape[1]:
+        return (loop_vars[1],)
+    raise NotImplementedError("MLIR buffer pipeline currently supports same-shape tensors and 1D bias only.")
+
+
+def _pipeline_loop_vars(node: Node) -> tuple[str, ...]:
+    return tuple(f"%i{node.id}_{axis}" for axis in range(len(node.shape)))
+
+
+def _node_storage(node: Node, output_node: Node) -> str:
+    if node.op == "input":
+        return f"%{node.attrs['name']}"
+    if node is output_node:
+        return "%out"
+    return _node_buffer(node)
+
+
+def _node_buffer(node: Node) -> str:
+    return f"%temp{node.id}"
 
 
 def _find_matmul_bias_add(output_node: Node) -> tuple[Node, Node] | None:

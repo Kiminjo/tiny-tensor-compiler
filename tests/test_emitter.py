@@ -96,6 +96,26 @@ def test_emit_mlir_recognizes_1d_bias_plus_matmul_as_buffer_pipeline() -> None:
     verify_mlir_text(mlir_text, _test_toolchain())
 
 
+def test_emit_mlir_lowers_relu_after_matmul_bias_as_buffer_pipeline() -> None:
+    # 목적: M4의 핵심 모델 조각인 `relu(x @ w + b)`가 MLIR verifier를 통과하는지 확인한다.
+    # 실패하면 production 쪽 일반 buffer pipeline의 add 결과 버퍼 또는 relu lowering을 확인한다.
+    # 제외: fusion. 이 테스트는 일부러 temp buffer를 남긴 baseline lowering만 검증한다.
+    graph, output = trace(lambda x, w, b: (x @ w + b).relu(), {"x": (2, 3), "w": (3, 2), "b": (2,)})
+
+    mlir_text = emit_mlir(graph, output, function_name="linear_relu")
+
+    assert "func.func @linear_relu" in mlir_text
+    assert "%temp3 = memref.alloc() : memref<2x2xf32>" in mlir_text
+    assert "%temp4 = memref.alloc() : memref<2x2xf32>" in mlir_text
+    assert "memref.store %sum3, %temp3[%m3, %n3] : memref<2x2xf32>" in mlir_text
+    assert "memref.store %biased4, %temp4[%i4_0, %i4_1] : memref<2x2xf32>" in mlir_text
+    assert "arith.cmpf olt" in mlir_text
+    assert "arith.select" in mlir_text
+    assert "memref.store %relu5, %out[%i5_0, %i5_1] : memref<2x2xf32>" in mlir_text
+
+    verify_mlir_text(mlir_text, _test_toolchain())
+
+
 def _test_toolchain() -> Toolchain:
     """테스트에서는 Homebrew 기본 위치까지 보되, production resolver는 단순하게 둔다."""
 

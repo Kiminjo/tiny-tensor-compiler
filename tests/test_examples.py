@@ -50,6 +50,36 @@ def test_pipeline_relu_add_example_runs_end_to_end() -> None:
     assert "native: [0.0, 1.5, 4.0]" in result.stdout
 
 
+def test_pipeline_mlp3_example_runs_end_to_end() -> None:
+    # 목적: 3층 MLP 예제가 graph capture부터 native 실행까지 끝까지 관통하는지 확인한다.
+    # 실패하면 일반 buffer pipeline lowering, 예제의 ctypes 인자 순서, 또는 도구 경로를 확인한다.
+    # 제외: fusion과 benchmark. 이 예제는 M4의 baseline native 연결을 보여준다.
+    _skip_if_toolchain_is_missing()
+
+    result = subprocess.run(
+        ["python", "examples/pipeline/mlp3_native_e2e.py"],
+        text=True,
+        capture_output=True,
+        check=True,
+    )
+
+    assert "=== Graph IR ===" in result.stdout
+    assert "%14 = add %13, %6 shape=(2, 2) dtype=f32 device=cpu" in result.stdout
+    assert "=== Graph Artifacts ===" in result.stdout
+    assert "docs/fusion-baselines/mlp3_buffer_pipeline.graph.txt" in result.stdout
+    assert "docs/fusion-baselines/mlp3_buffer_pipeline.graph.png" in result.stdout
+    assert "=== MLIR ===" in result.stdout
+    assert "func.func @mlp3" in result.stdout
+    assert "%temp7 = memref.alloc() : memref<2x4xf32>" in result.stdout
+    assert "=== MLIR Artifact ===" in result.stdout
+    assert "docs/fusion-baselines/mlp3_buffer_pipeline.mlir" in result.stdout
+    assert "[ok] mlir-opt verified emitted MLIR" in result.stdout
+    assert "[build] shared library:" in result.stdout
+    assert "=== Results ===" in result.stdout
+    assert "reference:" in result.stdout
+    assert "native:" in result.stdout
+
+
 def _skip_if_toolchain_is_missing() -> None:
     for name in ("mlir-opt", "mlir-translate", "llc", "clang"):
         if shutil.which(name) is not None:

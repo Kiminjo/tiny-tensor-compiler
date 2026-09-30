@@ -122,6 +122,71 @@ def test_emitted_matmul_bias_add_mlir_matches_interpreter_natively(tmp_path: Pat
     assert list(out) == [item for row in expected for item in row]
 
 
+def test_emitted_three_layer_mlp_mlir_matches_interpreter_natively(tmp_path: Path) -> None:
+    # 목적: M4 목표인 여러 Linear/ReLU 조각이 native 실행까지 이어지는지 확인한다.
+    # 실패하면 `emit_mlir`의 일반 buffer pipeline, 중간 버퍼 수명, 또는 ctypes 인자 순서를 확인한다.
+    # 제외: fusion과 성능 측정. 여기서는 baseline이 interpreter와 같은 값인지에만 집중한다.
+    def model(x, w1, b1, w2, b2, w3, b3):
+        hidden1 = (x @ w1 + b1).relu()
+        hidden2 = (hidden1 @ w2 + b2).relu()
+        return hidden2 @ w3 + b3
+
+    toolchain = _test_toolchain()
+    graph, output = trace(
+        model,
+        {
+            "x": (2, 3),
+            "w1": (3, 4),
+            "b1": (4,),
+            "w2": (4, 3),
+            "b2": (3,),
+            "w3": (3, 2),
+            "b3": (2,),
+        },
+    )
+    mlir_text = emit_mlir(graph, output, function_name="mlp3")
+
+    verify_mlir_text(mlir_text, toolchain)
+    llvm_ir = lower_mlir_to_llvm_ir(mlir_text, toolchain)
+    library_path = build_shared_library_from_llvm_ir(llvm_ir, tmp_path, module_name="mlp3", toolchain=toolchain)
+
+    library = ctypes.CDLL(str(library_path))
+    library.mlp3.argtypes = [ctypes.POINTER(ctypes.c_float)] * 8
+    library.mlp3.restype = None
+
+    input_values = {
+        "x": [[1.0, -2.0, 0.5], [0.0, 3.0, -1.0]],
+        "w1": [[0.5, -1.0, 2.0, 0.0], [1.5, 0.25, -0.5, 1.0], [-1.0, 2.0, 0.75, -0.25]],
+        "b1": [0.1, -0.2, 0.3, 0.4],
+        "w2": [[1.0, -0.5, 0.25], [0.0, 2.0, -1.0], [-1.5, 0.5, 1.0], [0.75, -0.25, 0.5]],
+        "b2": [-0.3, 0.2, 0.1],
+        "w3": [[1.0, -1.0], [0.5, 0.25], [-0.75, 1.5]],
+        "b3": [0.7, -0.4],
+    }
+    expected = evaluate(graph, output, input_values)
+
+    x = _float_array(_flatten_2d(input_values["x"]))
+    w1 = _float_array(_flatten_2d(input_values["w1"]))
+    b1 = _float_array(input_values["b1"])
+    w2 = _float_array(_flatten_2d(input_values["w2"]))
+    b2 = _float_array(input_values["b2"])
+    w3 = _float_array(_flatten_2d(input_values["w3"]))
+    b3 = _float_array(input_values["b3"])
+    out = (ctypes.c_float * 4)()
+
+    library.mlp3(x, w1, b1, w2, b2, w3, b3, out)
+
+    assert list(out) == pytest.approx(_flatten_2d(expected))
+
+
+def _flatten_2d(values: list[list[float]]) -> list[float]:
+    return [item for row in values for item in row]
+
+
+def _float_array(values: list[float]):
+    return (ctypes.c_float * len(values))(*values)
+
+
 def _test_toolchain() -> Toolchain:
     return Toolchain(
         mlir_opt=_resolve_tool("mlir-opt"),

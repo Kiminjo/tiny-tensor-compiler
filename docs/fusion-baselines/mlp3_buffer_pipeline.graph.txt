@@ -1,0 +1,15 @@
+%0 = input name=x shape=(2, 3) dtype=f32 device=cpu
+%1 = input name=w1 shape=(3, 4) dtype=f32 device=cpu
+%2 = input name=b1 shape=(4,) dtype=f32 device=cpu
+%3 = input name=w2 shape=(4, 3) dtype=f32 device=cpu
+%4 = input name=b2 shape=(3,) dtype=f32 device=cpu
+%5 = input name=w3 shape=(3, 2) dtype=f32 device=cpu
+%6 = input name=b3 shape=(2,) dtype=f32 device=cpu
+%7 = matmul %0, %1 shape=(2, 4) dtype=f32 device=cpu
+%8 = add %7, %2 shape=(2, 4) dtype=f32 device=cpu
+%9 = relu %8 shape=(2, 4) dtype=f32 device=cpu
+%10 = matmul %9, %3 shape=(2, 3) dtype=f32 device=cpu
+%11 = add %10, %4 shape=(2, 3) dtype=f32 device=cpu
+%12 = relu %11 shape=(2, 3) dtype=f32 device=cpu
+%13 = matmul %12, %5 shape=(2, 2) dtype=f32 device=cpu
+%14 = add %13, %6 shape=(2, 2) dtype=f32 device=cpu
