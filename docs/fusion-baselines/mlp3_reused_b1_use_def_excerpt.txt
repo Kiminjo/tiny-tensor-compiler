@@ -1,0 +1,7 @@
+# Use-def excerpt (MLIR-style)
+
+%2 = tt.input {name = "b1"} : tensor<4xf32>
+  users:
+    %7 = tt.add(%6, %2) : tensor<2x4xf32>
+    %10 = tt.add(%9, %2) : tensor<2x4xf32>
+  use_count = 2

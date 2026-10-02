@@ -1,0 +1,77 @@
+# Use-def analysis (MLIR-style)
+
+%0 = tt.input {name = "x"} : tensor<2x3xf32>
+  users:
+    %7 = tt.matmul(%0, %1) : tensor<2x4xf32>
+  use_count = 1
+
+%1 = tt.input {name = "w1"} : tensor<3x4xf32>
+  users:
+    %7 = tt.matmul(%0, %1) : tensor<2x4xf32>
+  use_count = 1
+
+%2 = tt.input {name = "b1"} : tensor<4xf32>
+  users:
+    %8 = tt.add(%7, %2) : tensor<2x4xf32>
+  use_count = 1
+
+%3 = tt.input {name = "w2"} : tensor<4x3xf32>
+  users:
+    %10 = tt.matmul(%9, %3) : tensor<2x3xf32>
+  use_count = 1
+
+%4 = tt.input {name = "b2"} : tensor<3xf32>
+  users:
+    %11 = tt.add(%10, %4) : tensor<2x3xf32>
+  use_count = 1
+
+%5 = tt.input {name = "w3"} : tensor<3x2xf32>
+  users:
+    %13 = tt.matmul(%12, %5) : tensor<2x2xf32>
+  use_count = 1
+
+%6 = tt.input {name = "b3"} : tensor<2xf32>
+  users:
+    %14 = tt.add(%13, %6) : tensor<2x2xf32>
+  use_count = 1
+
+%7 = tt.matmul(%0, %1) : tensor<2x4xf32>
+  users:
+    %8 = tt.add(%7, %2) : tensor<2x4xf32>
+  use_count = 1
+
+%8 = tt.add(%7, %2) : tensor<2x4xf32>
+  users:
+    %9 = tt.relu(%8) : tensor<2x4xf32>
+  use_count = 1
+
+%9 = tt.relu(%8) : tensor<2x4xf32>
+  users:
+    %10 = tt.matmul(%9, %3) : tensor<2x3xf32>
+  use_count = 1
+
+%10 = tt.matmul(%9, %3) : tensor<2x3xf32>
+  users:
+    %11 = tt.add(%10, %4) : tensor<2x3xf32>
+  use_count = 1
+
+%11 = tt.add(%10, %4) : tensor<2x3xf32>
+  users:
+    %12 = tt.relu(%11) : tensor<2x3xf32>
+  use_count = 1
+
+%12 = tt.relu(%11) : tensor<2x3xf32>
+  users:
+    %13 = tt.matmul(%12, %5) : tensor<2x2xf32>
+  use_count = 1
+
+%13 = tt.matmul(%12, %5) : tensor<2x2xf32>
+  users:
+    %14 = tt.add(%13, %6) : tensor<2x2xf32>
+  use_count = 1
+
+%14 = tt.add(%13, %6) : tensor<2x2xf32>
+  users:
+    <no users>
+  use_count = 0
+

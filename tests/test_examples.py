@@ -80,6 +80,38 @@ def test_pipeline_mlp3_example_runs_end_to_end() -> None:
     assert "native:" in result.stdout
 
 
+def test_analysis_mlp3_use_def_example_writes_artifact() -> None:
+    # 목적: M5 준비용 use-def 분석을 사람이 볼 수 있는 산출물로 남기는지 확인한다.
+    # 실패하면 examples/analysis/mlp3_use_def.py 또는 `format_use_def` 출력을 확인한다.
+    # 제외: fusion 실행. 이 예제는 분석표 출력과 파일 저장만 검증한다.
+    result = subprocess.run(
+        ["python", "examples/analysis/mlp3_use_def.py"],
+        text=True,
+        capture_output=True,
+        check=True,
+    )
+
+    artifact = Path("docs/fusion-baselines/mlp3_use_def.txt")
+    reused_b1_artifact = Path("docs/fusion-baselines/mlp3_reused_b1_use_def.txt")
+    reused_b1_excerpt = Path("docs/fusion-baselines/mlp3_reused_b1_use_def_excerpt.txt")
+
+    assert "=== 3-layer MLP use-def ===" in result.stdout
+    assert "# Use-def analysis (MLIR-style)" in result.stdout
+    assert "%7 = tt.matmul(%0, %1) : tensor<2x4xf32>" in result.stdout
+    assert "    %8 = tt.add(%7, %2) : tensor<2x4xf32>" in result.stdout
+    assert "=== 3-layer MLP with reused b1 use-def ===" in result.stdout
+    assert "%2 = tt.input {name = \"b1\"} : tensor<4xf32>" in result.stdout
+    assert "    %7 = tt.add(%6, %2) : tensor<2x4xf32>" in result.stdout
+    assert "    %10 = tt.add(%9, %2) : tensor<2x4xf32>" in result.stdout
+    assert "=== Reused b1 use-def excerpt ===" in result.stdout
+    assert "=== Use-def Artifact ===" in result.stdout
+    assert str(artifact) in result.stdout
+    assert str(reused_b1_artifact) in result.stdout
+    assert str(reused_b1_excerpt) in result.stdout
+    assert "%2 = tt.input {name = \"b1\"} : tensor<4xf32>" in reused_b1_excerpt.read_text(encoding="utf-8")
+    assert "  use_count = 2" in reused_b1_excerpt.read_text(encoding="utf-8")
+
+
 def _skip_if_toolchain_is_missing() -> None:
     for name in ("mlir-opt", "mlir-translate", "llc", "clang"):
         if shutil.which(name) is not None:
