@@ -253,6 +253,68 @@ def test_emitted_three_layer_mlp_can_run_repeatedly_with_reused_output(tmp_path:
         assert 999.0 not in list(out)
 
 
+def test_optimized_three_layer_mlp_fuses_add_relu_and_matches_interpreter(tmp_path: Path) -> None:
+    # 목적: M5 첫 fusion인 단일 소비자 `add -> relu` 제거가 native 결과를 바꾸지 않는지 확인한다.
+    # 실패하면 `emit_mlir(optimize=True)`의 use-def 조건, fused add+relu lowering, 또는 ctypes 호출을 확인한다.
+    # 제외: matmul까지 포함한 커널 병합과 benchmark. 여기서는 add temp 제거와 수치 일치만 검증한다.
+    def model(x, w1, b1, w2, b2, w3, b3):
+        hidden1 = (x @ w1 + b1).relu()
+        hidden2 = (hidden1 @ w2 + b2).relu()
+        return hidden2 @ w3 + b3
+
+    toolchain = _test_toolchain()
+    graph, output = trace(
+        model,
+        {
+            "x": (2, 3),
+            "w1": (3, 4),
+            "b1": (4,),
+            "w2": (4, 3),
+            "b2": (3,),
+            "w3": (3, 2),
+            "b3": (2,),
+        },
+    )
+    mlir_text = emit_mlir(graph, output, function_name="mlp3_fused", optimize=True)
+
+    assert "%temp8 = memref.alloc()" not in mlir_text
+    assert "%temp11 = memref.alloc()" not in mlir_text
+    assert "%biased9 = arith.addf %lhs9, %rhs9 : f32" in mlir_text
+    assert "%biased12 = arith.addf %lhs12, %rhs12 : f32" in mlir_text
+
+    verify_mlir_text(mlir_text, toolchain)
+    llvm_ir = lower_mlir_to_llvm_ir(mlir_text, toolchain)
+    library_path = build_shared_library_from_llvm_ir(llvm_ir, tmp_path, module_name="mlp3_fused", toolchain=toolchain)
+
+    library = ctypes.CDLL(str(library_path))
+    library.mlp3_fused.argtypes = [ctypes.POINTER(ctypes.c_float)] * 8
+    library.mlp3_fused.restype = None
+
+    input_values = {
+        "x": [[1.0, -2.0, 0.5], [0.0, 3.0, -1.0]],
+        "w1": [[0.5, -1.0, 2.0, 0.0], [1.5, 0.25, -0.5, 1.0], [-1.0, 2.0, 0.75, -0.25]],
+        "b1": [0.1, -0.2, 0.3, 0.4],
+        "w2": [[1.0, -0.5, 0.25], [0.0, 2.0, -1.0], [-1.5, 0.5, 1.0], [0.75, -0.25, 0.5]],
+        "b2": [-0.3, 0.2, 0.1],
+        "w3": [[1.0, -1.0], [0.5, 0.25], [-0.75, 1.5]],
+        "b3": [0.7, -0.4],
+    }
+    expected = _flatten_2d(evaluate(graph, output, input_values))
+
+    x = _float_array(_flatten_2d(input_values["x"]))
+    w1 = _float_array(_flatten_2d(input_values["w1"]))
+    b1 = _float_array(input_values["b1"])
+    w2 = _float_array(_flatten_2d(input_values["w2"]))
+    b2 = _float_array(input_values["b2"])
+    w3 = _float_array(_flatten_2d(input_values["w3"]))
+    b3 = _float_array(input_values["b3"])
+    out = (ctypes.c_float * 4)()
+
+    library.mlp3_fused(x, w1, b1, w2, b2, w3, b3, out)
+
+    assert list(out) == pytest.approx(expected)
+
+
 def _flatten_2d(values: list[list[float]]) -> list[float]:
     return [item for row in values for item in row]
 
