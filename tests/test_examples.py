@@ -112,6 +112,33 @@ def test_analysis_mlp3_use_def_example_writes_artifact() -> None:
     assert "  use_count = 2" in reused_b1_excerpt.read_text(encoding="utf-8")
 
 
+def test_pipeline_mlp3_fusion_compare_example_writes_artifacts() -> None:
+    # 목적: M5 완료 산출물인 최적화 전후 MLIR 비교 파일이 재생성되는지 확인한다.
+    # 실패하면 예제 경로, optimize 스위치, 또는 산출물 저장명을 확인한다.
+    # 제외: benchmark. fusion 효과는 MLIR 구조 차이로만 검증한다.
+    _skip_if_toolchain_is_missing()
+
+    result = subprocess.run(
+        ["python", "examples/pipeline/mlp3_fusion_compare.py"],
+        text=True,
+        capture_output=True,
+        check=True,
+    )
+
+    baseline = Path("docs/fusion-baselines/mlp3_buffer_pipeline.mlir")
+    fused = Path("docs/fusion-baselines/mlp3_add_relu_fused.mlir")
+
+    assert "docs/fusion-baselines/mlp3_buffer_pipeline.mlir" in result.stdout
+    assert "docs/fusion-baselines/mlp3_add_relu_fused.mlir" in result.stdout
+    assert "baseline temp buffers: 7" in result.stdout
+    assert "fused temp buffers: 5" in result.stdout
+    assert "removed add temp buffers: 2" in result.stdout
+    assert "%temp8 = memref.alloc()" in baseline.read_text(encoding="utf-8")
+    assert "%temp11 = memref.alloc()" in baseline.read_text(encoding="utf-8")
+    assert "%temp8 = memref.alloc()" not in fused.read_text(encoding="utf-8")
+    assert "%temp11 = memref.alloc()" not in fused.read_text(encoding="utf-8")
+
+
 def _skip_if_toolchain_is_missing() -> None:
     for name in ("mlir-opt", "mlir-translate", "llc", "clang"):
         if shutil.which(name) is not None:

@@ -135,6 +135,27 @@ def test_emit_mlir_can_fuse_single_consumer_add_into_relu() -> None:
     verify_mlir_text(mlir_text, _test_toolchain())
 
 
+def test_emit_mlir_skips_add_relu_fusion_when_add_has_multiple_consumers() -> None:
+    # 목적: add 결과가 relu 외에도 쓰이면 temp buffer를 유지하는지 확인한다.
+    # 실패하면 production 쪽 use-def 조건이 다중 consumer를 놓친 것이다.
+    # 제외: 성능 측정. 이 테스트는 안전한 fusion 생략만 검증한다.
+    def model(x, w, b):
+        linear = x @ w + b
+        return linear.relu() + linear
+
+    graph, output = trace(model, {"x": (2, 3), "w": (3, 2), "b": (2,)})
+
+    mlir_text = emit_mlir(graph, output, function_name="shared_add_not_fused", optimize=True)
+
+    assert "%temp4 = memref.alloc() : memref<2x2xf32>" in mlir_text
+    assert "memref.store %biased4, %temp4[%i4_0, %i4_1] : memref<2x2xf32>" in mlir_text
+    assert "%value5 = memref.load %temp4[%i5_0, %i5_1] : memref<2x2xf32>" in mlir_text
+    assert "%lhs6 = memref.load %temp5[%i6_0, %i6_1] : memref<2x2xf32>" in mlir_text
+    assert "%rhs6 = memref.load %temp4[%i6_0, %i6_1] : memref<2x2xf32>" in mlir_text
+
+    verify_mlir_text(mlir_text, _test_toolchain())
+
+
 def _test_toolchain() -> Toolchain:
     """테스트에서는 Homebrew 기본 위치까지 보되, production resolver는 단순하게 둔다."""
 

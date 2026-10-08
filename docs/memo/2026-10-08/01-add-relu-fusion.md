@@ -246,20 +246,100 @@ memref.store %relu5, %out[%i5_0, %i5_1] : memref<2x2xf32>
 - `relu`가 `%temp4`를 다시 읽는 `memref.load` 제거
 - 대신 같은 loop 안에서 `addf`와 `select`를 바로 이어서 수행
 
+## 공유 중간값에서는 fusion 생략
+
+fusion을 하면 안 되는 대표 예제는 다음과 같다.
+
+```python
+def model(x, w, b):
+    linear = x @ w + b
+    return linear.relu() + linear
+```
+
+여기서 `linear`는 두 번 쓰인다.
+
+- `linear.relu()`의 입력
+- 마지막 `+ linear`의 오른쪽 입력
+
+따라서 `linear`를 만드는 `add` 결과 temp buffer를 제거하면, 마지막 add가 읽을 값이
+없어진다. 이 경우 `optimize=True`여도 fusion을 생략해야 한다.
+
+테스트에서는 이 조건을 MLIR 구조와 native 수치 결과로 함께 확인한다.
+
+```python
+def test_emit_mlir_skips_add_relu_fusion_when_add_has_multiple_consumers() -> None:
+    def model(x, w, b):
+        linear = x @ w + b
+        return linear.relu() + linear
+
+    graph, output = trace(model, {"x": (2, 3), "w": (3, 2), "b": (2,)})
+
+    mlir_text = emit_mlir(graph, output, function_name="shared_add_not_fused", optimize=True)
+
+    assert "%temp4 = memref.alloc() : memref<2x2xf32>" in mlir_text
+    assert "memref.store %biased4, %temp4[%i4_0, %i4_1] : memref<2x2xf32>" in mlir_text
+    assert "%value5 = memref.load %temp4[%i5_0, %i5_1] : memref<2x2xf32>" in mlir_text
+    assert "%rhs6 = memref.load %temp4[%i6_0, %i6_1] : memref<2x2xf32>" in mlir_text
+```
+
+이 테스트의 의미는 "최적화를 켰는데도 일부러 최적화하지 않는다"이다. AI 컴파일러에서
+최적화는 많이 하는 것보다 **의미를 바꾸지 않는 조건에서만 하는 것**이 더 중요하다.
+
+## 산출물 비교
+
+M5 비교 예제는 다음 명령으로 실행한다.
+
+```bash
+uv run python examples/pipeline/mlp3_fusion_compare.py
+```
+
+저장되는 파일은 다음과 같다.
+
+- `docs/fusion-baselines/mlp3_buffer_pipeline.mlir`
+- `docs/fusion-baselines/mlp3_add_relu_fused.mlir`
+
+현재 3층 MLP 기준 비교 결과는 다음과 같다.
+
+- baseline temp buffer 수: 7개
+- fused temp buffer 수: 5개
+- 제거된 add temp buffer: `%temp8`, `%temp11`
+
+이 비교는 benchmark가 아니다. M5에서는 실행시간보다, 직접 만든 fusion이 MLIR에서
+어떤 `memref.alloc`, `memref.store`, `memref.load`를 없앴는지 보여주는 것이 핵심이다.
+실행시간 비교는 M6의 영역이다.
+
+## M5 완료 조건별 증거
+
+- 사용 관계 분석
+  - `tiny_tensor_compiler.analysis.consumer_counts`
+  - `tests/test_analysis.py`
+  - `examples/analysis/mlp3_use_def.py`
+- bias+ReLU fusion
+  - `emit_mlir(..., optimize=True)`
+  - `_fused_add_relu_inputs`
+  - `_emit_pipeline_fused_add_relu`
+- 중간 버퍼 제거
+  - `tests/test_emitter.py::test_emit_mlir_can_fuse_single_consumer_add_into_relu`
+  - `tests/test_native.py::test_optimized_three_layer_mlp_fuses_add_relu_and_matches_interpreter`
+- 공유 중간값에서 안전한 생략
+  - `tests/test_emitter.py::test_emit_mlir_skips_add_relu_fusion_when_add_has_multiple_consumers`
+  - `tests/test_native.py::test_optimized_shared_add_relu_graph_keeps_shared_value_and_matches_interpreter`
+- 최적화 전후 산출물 비교
+  - `examples/pipeline/mlp3_fusion_compare.py`
+  - `docs/fusion-baselines/README.md`
+
 ## 현재 의도적으로 제외한 범위
 
 - `matmul -> add -> relu` 전체를 하나의 reduction loop로 합치는 것
-- 여러 소비자를 가진 `add` node fusion
+- 여러 소비자를 가진 `add` node fusion. 이 경우는 안전하지 않아 생략하는 것이 맞음
 - 일반적인 graph rewrite pass 구조
 - alias analysis, liveness interval, register allocation 같은 더 깊은 compiler 주제
 
 이건 지금 큰 그림에서 중요도가 낮으니 깊게 파고들지 말자. 현재 위치는 **작은 Graph IR을 MLIR buffer pipeline으로 낮춘 뒤, 가장 쉬운 단일 소비자 fusion을 도입하는 단계**다. 먼저 end-to-end 정확성과 관찰 가능한 MLIR 차이를 확보하는 것이 더 중요하다.
 
-## 오늘 상태에서 다음으로 볼 것
+## M6에서 볼 것
 
-- `optimize=False`와 `optimize=True` 산출물 비교 자동화
-- `docs/fusion-baselines/mlp3_add_relu_fused.mlir`를 공식 baseline 산출물로 유지할지 결정
-- 단일 소비자 조건을 깨는 예제 추가
-  - 예: `y = x @ w + b; return y.relu() + y`
-  - 기대: `y`가 두 번 쓰이므로 add temp를 없애면 안 됨
-- 이후에야 `matmul -> add -> relu`를 더 큰 단위로 합칠지 판단
+- 자체 compiler `optimize=False`와 `optimize=True`의 정확성 및 실행시간 비교
+- PyTorch eager, Torch Inductor, JAX/XLA 비교 대상 연결
+- 최초 실행 시간과 반복 실행 시간 분리 기록
+- 성능 차이의 원인을 단정하지 않고 관찰된 산출물과 조건을 함께 저장

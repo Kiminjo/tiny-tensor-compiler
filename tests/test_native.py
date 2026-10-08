@@ -315,6 +315,50 @@ def test_optimized_three_layer_mlp_fuses_add_relu_and_matches_interpreter(tmp_pa
     assert list(out) == pytest.approx(expected)
 
 
+def test_optimized_shared_add_relu_graph_keeps_shared_value_and_matches_interpreter(tmp_path: Path) -> None:
+    # 목적: 공유 중간값 때문에 fusion을 생략한 optimized 경로도 native 결과가 맞는지 확인한다.
+    # 실패하면 temp 유지 조건, add/relu lowering, 또는 ctypes 호출 순서를 확인한다.
+    # 제외: benchmark. 여기서는 안전한 생략과 수치 일치만 본다.
+    def model(x, w, b):
+        linear = x @ w + b
+        return linear.relu() + linear
+
+    toolchain = _test_toolchain()
+    graph, output = trace(model, {"x": (2, 3), "w": (3, 2), "b": (2,)})
+    mlir_text = emit_mlir(graph, output, function_name="shared_add_not_fused", optimize=True)
+
+    assert "%temp4 = memref.alloc()" in mlir_text
+
+    verify_mlir_text(mlir_text, toolchain)
+    llvm_ir = lower_mlir_to_llvm_ir(mlir_text, toolchain)
+    library_path = build_shared_library_from_llvm_ir(
+        llvm_ir,
+        tmp_path,
+        module_name="shared_add_not_fused",
+        toolchain=toolchain,
+    )
+
+    library = ctypes.CDLL(str(library_path))
+    library.shared_add_not_fused.argtypes = [ctypes.POINTER(ctypes.c_float)] * 4
+    library.shared_add_not_fused.restype = None
+
+    input_values = {
+        "x": [[1.0, -2.0, 0.5], [0.0, 3.0, -1.0]],
+        "w": [[0.5, -1.0], [1.5, 0.25], [-1.0, 2.0]],
+        "b": [0.1, -0.2],
+    }
+    expected = _flatten_2d(evaluate(graph, output, input_values))
+
+    x = _float_array(_flatten_2d(input_values["x"]))
+    w = _float_array(_flatten_2d(input_values["w"]))
+    b = _float_array(input_values["b"])
+    out = (ctypes.c_float * 4)()
+
+    library.shared_add_not_fused(x, w, b, out)
+
+    assert list(out) == pytest.approx(expected)
+
+
 def _flatten_2d(values: list[list[float]]) -> list[float]:
     return [item for row in values for item in row]
 
