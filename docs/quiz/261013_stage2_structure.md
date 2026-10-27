@@ -39,7 +39,7 @@
 - `b=(2,)`는 output의 마지막 차원에 맞는 bias vector로 broadcast된다.
 - 이 구조를 말할 수 있어야 MLIR buffer도 설명할 수 있다.
 
-수정 답변 칸:
+수정 답변 칸: 최소 3개 종류의 노드를 가집니다. 첫째는 x, w, b 각각의 텐서를 담는 input node를 가집니다. 그리고 x와 w를 입력으로 받는 matmul node가 있으며, 마지막으로 bias를 더하는 add node가 있습니다. 필요 시 중간에 matmul 연산의 결과와 최종 출력 결과를 담아두는 buffer node를 가집니다. 다만 이것은 그래프 단에서 표시가 되는지는 모르겠습니다. 그래프에서 버퍼는 보이지 않고 더 lowering 됐을 때 내부 구현에서만 보일 수 도있습니다. shape의 경우, x가 (2,3)이고 w가 (3, 2)이고 b가 (2)라면 matmul 노드의 결과는 (2,2)가 됩니다. 그리고 bias가 broadcast되어 최종적으로 (2,2)의 output이 나옵니다. 
 
 
 
@@ -64,7 +64,7 @@
 - baseline은 node별 실행 결과를 `memref.alloc()` temp에 물질화한다.
 - `relu(x @ w + b)`에서는 보통 matmul 결과 temp와 add 결과 temp가 있고, relu 결과는 output node라 `%out`에 바로 저장된다.
 
-수정 답변 칸:
+수정 답변 칸: 본 예시에서는 matmul 노드의 결과를 저장하는 buffer와 add 노드의 결과를 저장하는 buffer 2개가 사용됩니다. 각 노드의 실행 결과를 memref.alloc 연산을 사용해 메모리에 일시적으로 저장하고, 다음 연산 노드에서 활용합니다.
 
 
 
@@ -89,7 +89,7 @@ native 실행 경계에서 왜 함수가 값을 return하지 않고 `%out` buffe
 - 텐서 return 값은 복잡한 ABI 문제가 생기므로, 호출자가 미리 준비한 contiguous output buffer에 native 함수가 store하는 방식이 단순하다.
 - "C++"라기보다는 LLVM/clang으로 만든 native shared library의 C ABI에 가깝다고 말하는 편이 정확함.
 
-수정 답변 칸:
+수정 답변 칸: Clang으로 만든 native shared library는 Python List에 직접적으로 접근할 수 없기 때문입니다. 그래서 라이브러리 내부에서 값을 받지도 못하고 python으로 return하지도 못합니다. 대신 out buffer를 미리 할당해 그 포인터 주소를 받아, 그곳에 값을 저장하도록 합니다. 
 
 
 
