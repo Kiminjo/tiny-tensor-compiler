@@ -193,3 +193,10 @@ interpreter, and also checks a graph with a shared intermediate value.
 ```bash
 uv run pytest
 ```
+
+## M6 CPU Benchmark
+
+Five CPU execution paths are compared with the same inputs: native optimization
+off/on, PyTorch eager/Inductor, and JAX/XLA. Accuracy is checked before timing.
+Run commands, raw measurements, and the interpretation are in
+`docs/benchmarks/README.md`.
