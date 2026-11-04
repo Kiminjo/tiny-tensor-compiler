@@ -201,6 +201,22 @@ off/on, PyTorch eager/Inductor, and JAX/XLA. Accuracy is checked before timing.
 Run commands, raw measurements, and the interpretation are in
 `docs/benchmarks/README.md`.
 
+## M7 CPU pipeline demo
+
+The complete graph → MLIR → LLVM IR → native path and its reference result can
+be reproduced with one command. The output directory keeps intermediate IR,
+tool versions, and the result; a failed compile also writes `failure.json`.
+
+```bash
+uv sync --group benchmark
+PATH=/opt/homebrew/opt/llvm/bin:$PATH \
+  uv run --group benchmark python examples/pipeline/m7_cpu_demo.py
+```
+
+The public `compile_graph(graph, output, artifact_dir)` entry point returns a
+callable that checks float32 dtype, static shape, and C-contiguous layout
+before invoking native code.
+
 ## MatMul tiling experiment
 
 The baseline and M/N/K-blocked native MatMul paths can be compared using the
