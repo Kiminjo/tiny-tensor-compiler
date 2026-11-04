@@ -104,6 +104,20 @@ def test_benchmark_records_native_results(tmp_path, monkeypatch) -> None:
     assert len(result["results"]["native_on"]["samples_ns"]) == 2
 
 
+def test_elementwise_fusion_is_reported_after_compositional_lowering(monkeypatch) -> None:
+    # 벤치마크 메타데이터 단계: 공통 emitter가 relu_add에도 add→relu fusion을 적용함을 표시한다.
+    # 실패하면 run_benchmark의 fusion_applies 판정을 확인한다. 속도 개선 여부는 제외한다.
+    if shutil.which("mlir-opt") is None:
+        homebrew_bin = Path("/opt/homebrew/opt/llvm/bin")
+        if not (homebrew_bin / "mlir-opt").exists():
+            pytest.skip("MLIR CLI 도구가 없음")
+        monkeypatch.setenv("PATH", f"{homebrew_bin}:{os.environ['PATH']}")
+
+    result = run_benchmark("relu_add", "small", repeats=1, warmups=0, backends=("native_on",))
+    assert result["results"]["native_on"]["status"] == "ok"
+    assert result["results"]["native_on"]["fusion_applies"] is True
+
+
 def test_large_mlp_uses_one_tolerance_for_all_backends(monkeypatch) -> None:
     # 정확성 기준: 긴 f32 누적합의 관찰된 오차를 허용하되 모든 실행기에 같은 기준을 적용한다.
     # 실패하면 run_benchmark의 허용 오차 전달을 확인한다. 속도 비교는 제외한다.

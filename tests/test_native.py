@@ -122,6 +122,50 @@ def test_emitted_matmul_bias_add_mlir_matches_interpreter_natively(tmp_path: Pat
     assert list(out) == [item for row in expected for item in row]
 
 
+def test_tiled_matmul_bias_relu_matches_baseline_natively(tmp_path: Path) -> None:
+    # 전체 파이프라인: 홀수 shape의 MatMul 타일 루프가 중간 버퍼·bias·ReLU와 함께 정확한지 확인한다.
+    # 실패하면 공통 emitter의 노드 연결, 타일 경계 또는 ctypes 인자 순서를 확인한다.
+    # 제외: 성능 우열. K 축의 마지막 불완전 블록까지 정확성을 확인한다.
+    toolchain = _test_toolchain()
+    graph, output = trace(
+        lambda x, w, b: (x @ w + b).relu(),
+        {"x": (5, 7), "w": (7, 6), "b": (6,)},
+    )
+    values = {
+        "x": [[float((row * 7 + col) % 9 - 4) for col in range(7)] for row in range(5)],
+        "w": [[float((depth * 6 + col) % 5 - 2) for col in range(6)] for depth in range(7)],
+        "b": [0.5] * 6,
+    }
+    expected = _flatten_2d(evaluate(graph, output, values))
+    outputs = []
+    for name, tile_shape in (("baseline", None), ("tiled", (4, 3))):
+        mlir_text = emit_mlir(graph, output, function_name="linear_relu", tile_shape=tile_shape)
+        verify_mlir_text(mlir_text, toolchain)
+        llvm_ir = lower_mlir_to_llvm_ir(mlir_text, toolchain)
+        library_path = build_shared_library_from_llvm_ir(
+            llvm_ir, tmp_path / name, module_name=name, toolchain=toolchain
+        )
+        native = ctypes.CDLL(str(library_path)).linear_relu
+        native.argtypes = [ctypes.POINTER(ctypes.c_float)] * 4
+        native.restype = None
+        result = (ctypes.c_float * 30)()
+        inputs = (
+            _float_array(_flatten_2d(values["x"])),
+            _float_array(_flatten_2d(values["w"])),
+            _float_array(values["b"]),
+        )
+        native(*inputs, result)
+        first = list(result)
+        # 같은 output 버퍼에 재실행해도 K 블록 누적의 초기화가 누락되지 않아야 한다.
+        native(*inputs, result)
+        assert list(result) == first
+        outputs.append(list(result))
+
+    assert outputs[0] == pytest.approx(expected)
+    assert outputs[1] == pytest.approx(expected)
+    assert outputs[0] == outputs[1]
+
+
 def test_emitted_three_layer_mlp_mlir_matches_interpreter_natively(tmp_path: Path) -> None:
     # 목적: M4 목표인 여러 Linear/ReLU 조각이 native 실행까지 이어지는지 확인한다.
     # 실패하면 `emit_mlir`의 일반 buffer pipeline, 중간 버퍼 수명, 또는 ctypes 인자 순서를 확인한다.

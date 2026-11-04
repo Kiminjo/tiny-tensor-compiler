@@ -249,7 +249,8 @@ def run_benchmark(
                     "error": f"{type(error).__name__}: {error}",
                     "samples_ns": [],
                 }
-            results[backend]["fusion_applies"] = backend == "native_on" and workload == "mlp2"
+            # 공통 노드 lowering에서는 원소별 add→relu도 같은 fusion 조건을 만족한다.
+            results[backend]["fusion_applies"] = backend == "native_on" and workload in {"mlp2", "relu_add"}
 
     return {
         "workload": workload,

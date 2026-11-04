@@ -12,14 +12,14 @@ from tiny_tensor_compiler.toolchain import Toolchain, verify_mlir_text
 def test_emit_mlir_lowers_relu_add_graph_to_verifiable_mlir() -> None:
     # 목적: Graph IR의 첫 lowering 단계가 실제 MLIR verifier를 통과하는지 확인한다.
     # 실패하면 production 쪽 `emit_mlir`이 func/scf/arith/memref 텍스트를 잘못 만든 것이다.
-    # 제외: matmul, 중간 버퍼, 네이티브 ctypes 호출. 이 테스트는 M3의 첫 발판만 검증한다.
+    # 제외: matmul, 네이티브 ctypes 호출. 중간 add 결과는 공통 노드 경로의 버퍼에 저장한다.
     graph, output = trace(lambda x: (x + 1).relu(), {"x": (3,)})
 
     mlir_text = emit_mlir(graph, output, function_name="relu_add")
 
     assert "func.func @relu_add(%x: memref<3xf32>, %out: memref<3xf32>)" in mlir_text
     assert "scf.for" in mlir_text
-    assert "memref.load %x[%i0]" in mlir_text
+    assert "memref.load %x[%i2_0]" in mlir_text
     assert "arith.addf" in mlir_text
     assert "arith.cmpf olt" in mlir_text
     assert "arith.select" in mlir_text
@@ -28,13 +28,14 @@ def test_emit_mlir_lowers_relu_add_graph_to_verifiable_mlir() -> None:
     verify_mlir_text(mlir_text, _test_toolchain())
 
 
-def test_emit_mlir_rejects_bias_broadcasting_until_indexing_is_implemented() -> None:
-    # 목적: 아직 emitter가 구현하지 않은 broadcasting을 잘못된 memref load로 낮추지 않게 한다.
-    # 실패하면 production 쪽 `emit_mlir`의 지원 범위 검사가 새 lowering보다 느슨한 것이다.
+def test_emit_mlir_lowers_1d_bias_broadcasting_through_node_composition() -> None:
+    # add 노드 lowering 단계: 1D bias는 output의 열 인덱스로 읽는다.
+    # 실패하면 _pipeline_indices를 확인한다. 임의 rank broadcasting은 제외한다.
     graph, output = trace(lambda x, b: x + b, {"x": (2, 3), "b": (3,)})
 
-    with pytest.raises(NotImplementedError, match="same shape"):
-        emit_mlir(graph, output)
+    mlir_text = emit_mlir(graph, output)
+    assert "memref.load %b[%i2_1]" in mlir_text
+    verify_mlir_text(mlir_text, _test_toolchain())
 
 
 def test_emit_mlir_lowers_matmul_graph_to_reduction_loop_mlir() -> None:
@@ -46,22 +47,114 @@ def test_emit_mlir_lowers_matmul_graph_to_reduction_loop_mlir() -> None:
     mlir_text = emit_mlir(graph, output, function_name="matmul")
 
     assert "func.func @matmul(%x: memref<2x3xf32>, %w: memref<3x2xf32>, %out: memref<2x2xf32>)" in mlir_text
-    assert "scf.for %m = %c0 to %c2 step %c1" in mlir_text
-    assert "scf.for %n = %c0 to %c2 step %c1" in mlir_text
-    assert "scf.for %k = %c0 to %c3 step %c1 iter_args(%acc = %zero) -> (f32)" in mlir_text
-    assert "memref.load %x[%m, %k] : memref<2x3xf32>" in mlir_text
-    assert "memref.load %w[%k, %n] : memref<3x2xf32>" in mlir_text
+    assert "scf.for %m2 = %c0 to %c2 step %c1" in mlir_text
+    assert "scf.for %n2 = %c0 to %c2 step %c1" in mlir_text
+    assert "scf.for %k2 = %c0 to %c3 step %c1 iter_args(%acc2 = %zero_2) -> (f32)" in mlir_text
+    assert "memref.load %x[%m2, %k2] : memref<2x3xf32>" in mlir_text
+    assert "memref.load %w[%k2, %n2] : memref<3x2xf32>" in mlir_text
     assert "arith.mulf" in mlir_text
     assert "arith.addf" in mlir_text
     assert "scf.yield" in mlir_text
-    assert "memref.store %sum, %out[%m, %n] : memref<2x2xf32>" in mlir_text
+    assert "memref.store %sum2, %out[%m2, %n2] : memref<2x2xf32>" in mlir_text
 
     verify_mlir_text(mlir_text, _test_toolchain())
 
 
-def test_emit_mlir_recognizes_matmul_plus_1d_bias_as_buffer_pipeline() -> None:
-    # 목적: output node가 add여도 matmul 결과를 중간 버퍼에 저장하는 lowering 경로로 들어가는지 확인한다.
-    # 실패하면 production 쪽 `emit_mlir`의 matmul+bias 패턴 탐지를 확인한다.
+def test_emit_mlir_tiles_matmul_with_partial_edge_blocks() -> None:
+    # 블록 MatMul lowering: M/N/K가 타일 크기로 나누어떨어지지 않아도 마지막 블록을 처리한다.
+    # 실패하면 MatMul의 세 축 경계와 부분 합 저장을 확인한다. 성능 우열은 제외한다.
+    graph, output = trace(lambda x, w: x @ w, {"x": (5, 7), "w": (7, 6)})
+
+    mlir_text = emit_mlir(graph, output, function_name="tiled", tile_shape=(4, 3))
+
+    assert "scf.for %m0_2 = %c0 to %c5 step %c4" in mlir_text
+    assert "scf.for %n0_2 = %c0 to %c6 step %c3" in mlir_text
+    assert "arith.minsi" in mlir_text
+    assert "scf.for %k0_2 = %c0 to %c7 step %c3" in mlir_text
+    assert "scf.for %k2 = %k0_2 to %k_end2 step %c1" in mlir_text
+    assert "%previous2 = memref.load %out[%m2, %n2]" in mlir_text
+    verify_mlir_text(mlir_text, _test_toolchain())
+
+
+def test_tiled_matmul_saves_partial_block_before_next_k_block() -> None:
+    # 블록 누적 단계: A00×B00의 부분 합을 C00에 저장하고 A01×B10에서 다시 읽는다.
+    # 실패하면 _emit_pipeline_matmul의 초기화·K 블록 순서·load/store를 확인한다.
+    graph, output = trace(lambda x, w: x @ w, {"x": (4, 4), "w": (4, 4)})
+
+    mlir_text = emit_mlir(graph, output, tile_shape=(2, 2))
+
+    assert "scf.for %k0_2 = %c0 to %c4 step %c2" in mlir_text
+    assert "memref.store %zero_2, %out[%mi2, %ni2]" in mlir_text
+    assert "%previous2 = memref.load %out[%m2, %n2]" in mlir_text
+    assert "iter_args(%acc2 = %previous2)" in mlir_text
+    assert "memref.store %sum2, %out[%m2, %n2]" in mlir_text
+    verify_mlir_text(mlir_text, _test_toolchain())
+
+
+def test_emit_mlir_rejects_invalid_tile_shape() -> None:
+    # 옵션 검증 단계: 0 크기 타일은 무한 루프가 되므로 MLIR 생성 전에 거부한다.
+    # 실패하면 emit_mlir의 tile_shape 검증을 확인한다. 자동 타일 크기 선택은 제외한다.
+    graph, output = trace(lambda x, w: x @ w, {"x": (2, 3), "w": (3, 2)})
+
+    with pytest.raises(ValueError, match="positive"):
+        emit_mlir(graph, output, tile_shape=(0, 4))
+
+
+def test_emit_mlir_rejects_tile_option_without_matmul() -> None:
+    # 옵션 경계: 타일링할 MatMul이 없으면 옵션을 조용히 무시하지 않는다.
+    # 실패하면 emit_mlir의 그래프 검사 위치를 확인한다. 다른 연산 타일링은 제외한다.
+    graph, output = trace(lambda x: x.relu(), {"x": (3,)})
+    with pytest.raises(NotImplementedError, match="MatMul"):
+        emit_mlir(graph, output, tile_shape=(2, 2))
+
+
+def test_emit_mlir_copies_input_output_through_common_pipeline() -> None:
+    # 노드 조합 단계: 연산 없는 identity 그래프도 출력 버퍼를 채워야 한다.
+    # 실패하면 공통 emitter의 input 출력 저장을 확인한다. 성능은 제외한다.
+    graph, output = trace(lambda x: x, {"x": (2, 3)})
+    mlir_text = emit_mlir(graph, output)
+    assert "memref.load %x[%i0_0, %i0_1]" in mlir_text
+    assert "memref.store %copy0, %out[%i0_0, %i0_1]" in mlir_text
+    verify_mlir_text(mlir_text, _test_toolchain())
+
+
+def test_tiling_composes_with_buffered_bias_and_relu() -> None:
+    # 노드 조합 단계: MatMul 결과를 버퍼에 쓴 뒤 bias와 ReLU를 이어 붙여도 타일 루프가 유지된다.
+    # 실패하면 K 블록 누적이나 노드 저장소 연결을 확인한다. 속도 우열은 제외한다.
+    graph, output = trace(
+        lambda x, w, b: (x @ w + b).relu(),
+        {"x": (5, 7), "w": (7, 6), "b": (6,)},
+    )
+
+    mlir_text = emit_mlir(graph, output, tile_shape=(4, 3))
+
+    assert "scf.for %m0_3 = %c0 to %c5 step %c4" in mlir_text
+    assert "%temp3 = memref.alloc() : memref<5x6xf32>" in mlir_text
+    assert "memref.store %sum3, %temp3" in mlir_text
+    assert "memref.load %temp3" in mlir_text
+    assert "arith.select" in mlir_text
+    verify_mlir_text(mlir_text, _test_toolchain())
+
+
+def test_tiling_composes_with_two_matmuls_and_add_relu_fusion() -> None:
+    # 다층 lowering: 두 MatMul 각각에 타일 루프를 넣고 add→relu fusion도 유지한다.
+    # 실패하면 노드별 타일 이름 충돌이나 fusion buffer 생략을 확인한다. 성능은 제외한다.
+    graph, output = trace(
+        lambda x, w1, b1, w2, b2: (x @ w1 + b1).relu() @ w2 + b2,
+        {"x": (5, 7), "w1": (7, 6), "b1": (6,), "w2": (6, 4), "b2": (4,)},
+    )
+
+    mlir_text = emit_mlir(graph, output, optimize=True, tile_shape=(4, 3))
+
+    assert "scf.for %m0_5" in mlir_text
+    assert "scf.for %m0_8" in mlir_text
+    assert "%temp6 = memref.alloc()" not in mlir_text
+    verify_mlir_text(mlir_text, _test_toolchain())
+
+
+def test_emit_mlir_composes_matmul_plus_1d_bias_with_buffer() -> None:
+    # 목적: MatMul 노드 결과를 중간 버퍼에 저장하고 add 노드가 이어서 읽는지 확인한다.
+    # 실패하면 공통 MatMul/add 노드 lowering과 버퍼 연결을 확인한다.
     # 제외: relu, 여러 중간 버퍼, 일반 DAG scheduling. 이번 테스트는 첫 buffer pipeline만 검증한다.
     graph, output = trace(lambda x, w, b: x @ w + b, {"x": (2, 3), "w": (3, 2), "b": (2,)})
 
@@ -71,27 +164,28 @@ def test_emit_mlir_recognizes_matmul_plus_1d_bias_as_buffer_pipeline() -> None:
         "func.func @linear(%x: memref<2x3xf32>, %w: memref<3x2xf32>, "
         "%b: memref<2xf32>, %out: memref<2x2xf32>)"
     ) in mlir_text
-    assert "%temp0 = memref.alloc() : memref<2x2xf32>" in mlir_text
-    assert "memref.store %sum, %temp0[%m, %n] : memref<2x2xf32>" in mlir_text
-    assert "%matmul_value = memref.load %temp0[%m, %n] : memref<2x2xf32>" in mlir_text
-    assert "%bias_value = memref.load %b[%n] : memref<2xf32>" in mlir_text
-    assert "%biased = arith.addf %matmul_value, %bias_value : f32" in mlir_text
-    assert "memref.store %biased, %out[%m, %n] : memref<2x2xf32>" in mlir_text
-    assert "memref.dealloc %temp0 : memref<2x2xf32>" in mlir_text
+    assert "%temp3 = memref.alloc() : memref<2x2xf32>" in mlir_text
+    assert "memref.store %sum3, %temp3[%m3, %n3] : memref<2x2xf32>" in mlir_text
+    assert "%lhs4 = memref.load %temp3[%i4_0, %i4_1] : memref<2x2xf32>" in mlir_text
+    assert "%rhs4 = memref.load %b[%i4_1] : memref<2xf32>" in mlir_text
+    assert "%biased4 = arith.addf %lhs4, %rhs4 : f32" in mlir_text
+    assert "memref.store %biased4, %out[%i4_0, %i4_1] : memref<2x2xf32>" in mlir_text
+    assert "memref.dealloc %temp3 : memref<2x2xf32>" in mlir_text
 
     verify_mlir_text(mlir_text, _test_toolchain())
 
 
-def test_emit_mlir_recognizes_1d_bias_plus_matmul_as_buffer_pipeline() -> None:
+def test_emit_mlir_composes_1d_bias_plus_matmul_with_buffer() -> None:
     # 목적: add의 교환법칙 때문에 bias가 왼쪽에 있어도 같은 lowering을 쓰는지 확인한다.
-    # 실패하면 production 쪽 `_find_matmul_bias_add`의 양방향 패턴 탐지를 확인한다.
+    # 실패하면 add 노드의 좌우 피연산자 순서와 1D bias 인덱싱을 확인한다.
     graph, output = trace(lambda x, w, b: b + x @ w, {"x": (2, 3), "w": (3, 2), "b": (2,)})
 
     mlir_text = emit_mlir(graph, output, function_name="linear_bias_left")
 
-    assert "%temp0 = memref.alloc() : memref<2x2xf32>" in mlir_text
-    assert "%bias_value = memref.load %b[%n] : memref<2xf32>" in mlir_text
-    assert "%biased = arith.addf %matmul_value, %bias_value : f32" in mlir_text
+    assert "%temp3 = memref.alloc() : memref<2x2xf32>" in mlir_text
+    assert "%lhs4 = memref.load %b[%i4_1] : memref<2xf32>" in mlir_text
+    assert "%rhs4 = memref.load %temp3[%i4_0, %i4_1] : memref<2x2xf32>" in mlir_text
+    assert "%biased4 = arith.addf %lhs4, %rhs4 : f32" in mlir_text
 
     verify_mlir_text(mlir_text, _test_toolchain())
 

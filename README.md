@@ -200,3 +200,9 @@ Five CPU execution paths are compared with the same inputs: native optimization
 off/on, PyTorch eager/Inductor, and JAX/XLA. Accuracy is checked before timing.
 Run commands, raw measurements, and the interpretation are in
 `docs/benchmarks/README.md`.
+
+## MatMul tiling experiment
+
+The baseline and M/N/K-blocked native MatMul paths can be compared using the
+same inputs. The experiment saves MLIR, LLVM IR, timing samples, peak RSS,
+and artifact sizes. See `docs/experiments/tiled-matmul/README.md`.

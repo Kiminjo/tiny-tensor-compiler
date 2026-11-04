@@ -68,7 +68,12 @@ def verify_mlir_text(mlir_text: str, toolchain: Toolchain | None = None) -> str:
     return result.stdout
 
 
-def lower_mlir_to_llvm_ir(mlir_text: str, toolchain: Toolchain | None = None) -> str:
+def lower_mlir_to_llvm_ir(
+    mlir_text: str,
+    toolchain: Toolchain | None = None,
+    *,
+    lowered_mlir_path: Path | None = None,
+) -> str:
     """MLIR 텍스트를 LLVM IR 텍스트로 낮춘다.
 
     ELI5로 말하면, 이 함수는 "사람이 읽기 쉬운 MLIR 작업 지시서"를
@@ -92,6 +97,9 @@ def lower_mlir_to_llvm_ir(mlir_text: str, toolchain: Toolchain | None = None) ->
         ],
         mlir_text,
     )
+    if lowered_mlir_path is not None:
+        # 실험에서 두 변형의 LLVM dialect MLIR을 보되, 실제 변환 pass를 중복 실행하지 않는다.
+        lowered_mlir_path.write_text(optimized.stdout, encoding="utf-8")
 
     # 2단계: LLVM dialect로 낮춰진 MLIR을 실제 LLVM IR 텍스트로 번역한다.
     translated = _run_text_pipeline(
